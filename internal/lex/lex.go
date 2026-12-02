@@ -4641,7 +4641,11 @@ func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[
 		if problem := conflictingRuleKindProblem(path, raw); problem != "" {
 			problems = append(problems, problem)
 		}
-		warnings = append(warnings, ruleFieldWarnings(path, raw)...)
+		ruleWarnings, ruleErr := ruleFieldWarnings(codex, path, raw, filepath.Dir(m.out))
+		warnings = append(warnings, ruleWarnings...)
+		if ruleErr != nil {
+			problems = append(problems, ruleErr.Error())
+		}
 		warnings = append(warnings, codeLinkWarnings(path, raw, codeCache)...)
 		warnings = append(warnings, overrideWarnings(codex, id, raw, read)...)
 		if fragmentIsRecord(raw) {
@@ -5742,11 +5746,13 @@ func fragmentKindField(line string) (string, bool) {
 	return strings.TrimSpace(value), true
 }
 
-func ruleFieldWarnings(path string, raw []byte) []string {
+func ruleFieldWarnings(codex, path string, raw []byte, extraRoots ...string) ([]string, error) {
 	values := fragmentHeaderValues(raw)
 	header := fragmentHeader(raw)
 	body := raw[len(header):]
 	var warnings []string
+	basisWarnings, err := basisPathWarnings(codex, path, values["основание"], extraRoots...)
+	warnings = append(warnings, basisWarnings...)
 	if reference := positionalReferenceInFragment(raw, values, header); reference != "" {
 		warnings = append(warnings, fmt.Sprintf("%s: ссылка по положению «%s» — назови цель по смыслу", path, reference))
 	}
@@ -5759,7 +5765,7 @@ func ruleFieldWarnings(path string, raw []byte) []string {
 	if len(header) > 0 {
 		warnings = append(warnings, emptyBodyWarnings(path, body, values)...)
 	}
-	return warnings
+	return warnings, err
 }
 
 // fragmentIsRuleByFields: not a heading, skill header or вид item, and marked тип: правило or with any nonempty rule field.
@@ -5995,6 +6001,7 @@ const (
 	bareRemovalWarning         = ": снять_когда «не снимается» без причины — пиши «не снимается — <почему одной фразой>»"
 	genericRemovalWarning      = ": снять_когда «не снимается» с общей причиной без пояснения — пиши «не снимается — <почему одной фразой>»"
 	untilRemovalWarning        = ": снять_когда «не снимается, пока X» — это условие снятия, пиши голым условием X"
+	basisPathWarning           = ": не найдена ссылка в основании"
 	emptyFragmentWarning       = ": фрагмент с шапкой и пустым текстом — допиши текст или убери фрагмент из манифеста"
 	blankSeparatorWarning      = ": фрагмент без полей из одних пустых строк — перенеси пустую строку в соседний фрагмент, потом убери этот"
 	// permanentRuleNote is not printed by lex check: it only counts permanent rules in the summary.
@@ -6011,6 +6018,7 @@ func isRuleBasisWarning(warning string) bool {
 		strings.Contains(warning, bareRemovalWarning) ||
 		strings.Contains(warning, genericRemovalWarning) ||
 		strings.Contains(warning, untilRemovalWarning) ||
+		strings.Contains(warning, basisPathWarning) ||
 		strings.Contains(warning, emptyFragmentWarning) ||
 		strings.Contains(warning, blankSeparatorWarning) ||
 		strings.HasSuffix(warning, permanentRuleNote)
@@ -6023,7 +6031,7 @@ func IsPermanentRuleNote(warning string) bool {
 
 // RuleWarningSummary returns the closing line of lex check: how many warnings of each rule kind there are.
 func RuleWarningSummary(warnings []string) string {
-	basis, removal, quote, goal, restates, positional := 0, 0, 0, 0, 0, 0
+	basis, removal, quote, goal, restates, positional, basisPaths := 0, 0, 0, 0, 0, 0, 0
 	bare, generic, until, empty, separators, permanent, overRole := 0, 0, 0, 0, 0, 0, 0
 	roleBudgetConfigured := false
 	items := make(map[string]bool)
@@ -6045,6 +6053,8 @@ func RuleWarningSummary(warnings []string) string {
 			restates++
 		case strings.Contains(warning, positionalReferenceWarning):
 			positional++
+		case strings.Contains(warning, basisPathWarning):
+			basisPaths++
 		case strings.Contains(warning, emptyBasisWarning):
 			basis++
 		case strings.Contains(warning, emptyRemovalWarning):
@@ -6065,7 +6075,7 @@ func RuleWarningSummary(warnings []string) string {
 			separators++
 		}
 	}
-	summary := fmt.Sprintf("правил без основания: %d, без условия снятия: %d; фрагментов с цитатой пользователя в тексте: %d; правил без цели: %d; пунктов без полей: %d; цель пересказывает пункт: %d; ссылок по положению: %d; постоянных правил: %d, из них без причины: %d, с общей причиной: %d; «не снимается, пока»: %d; пустых фрагментов: %d; пустых разделителей: %d", basis, removal, quote, goal, len(items), restates, positional, permanent, bare, generic, until, empty, separators)
+	summary := fmt.Sprintf("правил без основания: %d, без условия снятия: %d; фрагментов с цитатой пользователя в тексте: %d; правил без цели: %d; пунктов без полей: %d; цель пересказывает пункт: %d; ссылок по положению: %d; битых ссылок в основании: %d; постоянных правил: %d, из них без причины: %d, с общей причиной: %d; «не снимается, пока»: %d; пустых фрагментов: %d; пустых разделителей: %d", basis, removal, quote, goal, len(items), restates, positional, basisPaths, permanent, bare, generic, until, empty, separators)
 	if roleBudgetConfigured {
 		summary += fmt.Sprintf("; сборок сверх предела роли: %d", overRole)
 	}

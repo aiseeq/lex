@@ -134,7 +134,10 @@ func TestEmptyFragmentWarning(t *testing.T) {
 }
 
 func TestEmptyFragmentWithoutHeaderIsNotWarned(t *testing.T) {
-	warnings := ruleFieldWarnings("/codex/frag/item.md", []byte("\n"))
+	warnings, err := ruleFieldWarnings("/codex", "/codex/frag/item.md", []byte("\n"))
+	if err != nil {
+		t.Fatalf("ruleFieldWarnings() error = %v", err)
+	}
 	if countWarningsContaining(warnings, emptyFragmentWarning) != 0 || countWarningsContaining(warnings, blankSeparatorWarning) != 0 {
 		t.Fatalf("warnings = %v, want no empty fragment warning without a header", warnings)
 	}

@@ -191,7 +191,7 @@ func TestDecisionManifestItemsAreExcludedFromUnmarkedCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.HasSuffix(RuleWarningSummary(warnings), "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") == false {
+	if strings.HasSuffix(RuleWarningSummary(warnings), "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") == false {
 		t.Fatalf("summary = %q, warnings = %v", RuleWarningSummary(warnings), warnings)
 	}
 	if countWarningsContaining(warnings, itemHasNoFieldsWarning) != 1 {
@@ -235,7 +235,7 @@ func TestUnmarkedListItemsAndKinds(t *testing.T) {
 	if countWarningsContaining(warnings, itemHasNoFieldsWarning) != 2 {
 		t.Fatalf("item warnings = %v, parts = %v", warnings, m.parts)
 	}
-	if got := RuleWarningSummary(warnings); !strings.HasSuffix(got, "пунктов без полей: 2; цель пересказывает пункт: 0; ссылок по положению: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
+	if got := RuleWarningSummary(warnings); !strings.HasSuffix(got, "пунктов без полей: 2; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
 		t.Fatalf("summary = %q", got)
 	}
 	baseRaw := make(map[string][]byte, len(m.parts))
@@ -432,7 +432,7 @@ func TestBrokenToolsJSONKeepsDiskCheckAndItemCount(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "built output differs") {
 		t.Fatalf("check error = %v, want the disk drift of other.md", err)
 	}
-	if got := RuleWarningSummary(warnings); !strings.HasSuffix(got, "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
+	if got := RuleWarningSummary(warnings); !strings.HasSuffix(got, "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
 		t.Fatalf("summary = %q, want the instruction item counted and the journal (default path) left out", got)
 	}
 }
@@ -452,7 +452,7 @@ func TestDecisionJournalNamedThroughSymlinkIsExcluded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := RuleWarningSummary(warnings); !strings.HasSuffix(got, "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
+	if got := RuleWarningSummary(warnings); !strings.HasSuffix(got, "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
 		t.Fatalf("summary = %q, warnings = %v", got, warnings)
 	}
 }
@@ -476,11 +476,11 @@ func TestDecisionJournalSettingsDefaultAndOutputsUnder(t *testing.T) {
 	t.Run("default path and outputs-under", func(t *testing.T) {
 		codex, _, _ := decisionAndOtherCodex(t, t.TempDir())
 		warnings, err := CheckWithWarnings(codex, CheckOptions{})
-		if err != nil || !strings.HasSuffix(RuleWarningSummary(warnings), "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
+		if err != nil || !strings.HasSuffix(RuleWarningSummary(warnings), "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
 			t.Fatalf("default journal check: warnings=%v err=%v", warnings, err)
 		}
 		warnings, err = CheckWithWarnings(codex, CheckOptions{OutputsUnder: filepath.Dir(codex)})
-		if err != nil || !strings.HasSuffix(RuleWarningSummary(warnings), "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
+		if err != nil || !strings.HasSuffix(RuleWarningSummary(warnings), "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
 			t.Fatalf("outputs-under default journal check: warnings=%v err=%v", warnings, err)
 		}
 	})
