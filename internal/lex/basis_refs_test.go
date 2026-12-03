@@ -118,3 +118,110 @@ func TestBasisPathWarnings(t *testing.T) {
 		})
 	}
 }
+
+func TestBasisPathSpecialCases(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	codex := filepath.Join(home, "project", "codex")
+	if err := os.MkdirAll(codex, 0755); err != nil {
+		t.Fatal(err)
+	}
+	archiveFile := filepath.Join(home, "project", "docs", "tasks-archive", "old.md")
+	mustMkdir(t, filepath.Dir(archiveFile))
+	mustWrite(t, archiveFile, []byte("one\ntwo\n"))
+
+	tests := []struct {
+		name  string
+		basis string
+		setup func(t *testing.T)
+		want  int
+	}{
+		{name: "quoted prose path is ignored", basis: `«См. ~/missing.md в описании»`, want: 0},
+		{name: "quoted path alone is checked", basis: `«~/missing.md»`, want: 1},
+		{name: "backticked path alone is checked", basis: "«`~/missing.md`»", want: 1},
+		{name: "nested quoted prose path is ignored", basis: `«внешняя «внутренняя ~/missing.md» цитата»`, want: 0},
+		{name: "straight quoted prose path is ignored", basis: `"смотри ~/missing.md здесь"`, want: 0},
+		{name: "straight quoted path alone is checked", basis: `"~/missing.md"`, want: 1},
+		{name: "guillemet quote ending path is ignored", basis: `«См. ~/missing.md»`, want: 0},
+		{name: "straight quote ending path is ignored", basis: `"смотри ~/missing.md".`, want: 0},
+		{name: "backtick path at guillemet end is ignored", basis: "«См. `~/missing.md`»", want: 0},
+		{name: "absolute path at quote end is ignored", basis: `«смотри /opt/a/missing.md»: дальше`, want: 0},
+		{name: "anchor suffix does not count as other word", basis: `«docs/a.md#anchor»`, want: 1},
+		{name: "line suffix does not count as other word", basis: `«docs/a.md:L12»`, want: 1},
+		{name: "test suffix does not count as other word", basis: `«docs/a.md::TestX»`, want: 1},
+		{name: "parenthesized path segment does not count as word", basis: `«~/a(b).md»`, want: 1},
+		{name: "two path segments are not quoted prose", basis: `«docs/a.md docs/b.md»`, want: 2},
+		{name: "two home paths are not quoted prose", basis: `"~/a.md ~/b.md"`, want: 2},
+		{name: "path next to quote is checked", basis: `«описание» ~/missing.md`, want: 1},
+		{name: "path before quote is checked", basis: `~/missing.md («описание»)`, want: 1},
+		{name: "unclosed quote does not suppress path", basis: `«описание ~/missing.md`, want: 1},
+		{name: "invalid straight quote does not suppress rest", basis: `код" описание ~/missing.md`, want: 1},
+		{name: "inch quote does not suppress later path", basis: `длина 5" затем ~/missing.md`, want: 1},
+		{name: "quoted path does not mark path seen", basis: `«цитата ~/missing.md» ~/missing.md`, want: 1},
+		{name: "annotation does not mark path seen", basis: `~/missing.md (файл удалён, найдено 02.12) ~/missing.md`, want: 1},
+		{name: "deleted dated path is ignored", basis: `~/missing.md (файл удалён, найдено 03.12)`, want: 0},
+		{name: "deleted dated year path is ignored", basis: `~/missing.md" (файл удалён, найдено 03.12.2026: по архиву)`, want: 0},
+		{name: "deleted guillemet path is ignored", basis: `~/missing.md» (файл удалён, найдено 03.12)`, want: 0},
+		{name: "previous path is ignored", basis: "~/missing.md` (прежний путь из записи)", want: 0},
+		{name: "deleted path without date is warned", basis: `~/missing.md (файл удалён)`, want: 1},
+		{name: "deleted path annotation must be adjacent", basis: `~/missing.md пояснение (файл удалён, найдено 03.12)`, want: 1},
+		{name: "deleted path annotation must close", basis: `~/missing.md (файл удалён, найдено 03.12`, want: 1},
+		{name: "deleted path year must be complete", basis: `~/missing.md (файл удалён, найдено 03.12.202)`, want: 1},
+		{name: "deleted marker needs its own closing parenthesis", basis: `~/missing.md (файл удалён, найдено 02.12 и потом текст (другая скобка) дальше`, want: 1},
+		{name: "previous marker needs its own closing parenthesis", basis: `~/missing.md (прежний путь и (x) дальше`, want: 1},
+		{name: "nested parentheses inside marker are balanced", basis: `~/missing.md (файл удалён, найдено 02.12 и (дополнение))`, want: 0},
+		{name: "previous marker requires word boundary", basis: `~/missing.md (прежний путьевой лист)`, want: 1},
+		{name: "invalid deleted date day", basis: `~/missing.md (файл удалён, найдено 99.12)`, want: 1},
+		{name: "invalid deleted date day and month", basis: `~/missing.md (файл удалён, найдено 99.99)`, want: 1},
+		{name: "invalid deleted date month", basis: `~/missing.md (файл удалён, найдено 02.99)`, want: 1},
+		{name: "deleted year suffix digit is invalid", basis: `~/missing.md (файл удалён, найдено 02.12.20261)`, want: 1},
+		{name: "deleted date extra digit is invalid", basis: `~/missing.md (файл удалён, найдено 02.123)`, want: 1},
+		{name: "deleted date letter suffix is invalid", basis: `~/missing.md (файл удалён, найдено 02.12abc)`, want: 1},
+		{name: "period before annotation is allowed", basis: `~/missing.md. (файл удалён, найдено 02.12)`, want: 0},
+		{name: "colon before annotation is allowed", basis: `~/missing.md: (файл удалён, найдено 02.12)`, want: 0},
+		{name: "comma before annotation is allowed", basis: `~/missing.md, (файл удалён, найдено 02.12)`, want: 0},
+		{name: "semicolon before annotation is allowed", basis: `~/missing.md; (файл удалён, найдено 02.12)`, want: 0},
+		{name: "curly quote before annotation is allowed", basis: `~/missing.md“ (файл удалён, найдено 02.12)`, want: 0},
+		{name: "curly close quote before annotation is allowed", basis: `~/missing.md” (файл удалён, найдено 02.12)`, want: 0},
+		{name: "one space before annotation is allowed", basis: `~/missing.md (файл удалён, найдено 02.12)`, want: 0},
+		{name: "unmatched quote before opening parenthesis does not hide path", basis: `"незакрытая ~/missing.md "(скобка)`, want: 1},
+		{name: "quotes with spaces inside do not hide later path", basis: `5 " слово ~/missing.md 7 " слово`, want: 1},
+		{name: "archive relative path and line", basis: `docs/tasks/old.md:2`, want: 0},
+		{name: "archive home path and line", basis: `~/project/docs/tasks/old.md:2`, want: 0},
+		{name: "archive absolute path and line", basis: filepath.Join(home, "project", "docs", "tasks", "old.md") + ":2", want: 0},
+		{name: "archive missing remains warned", basis: `docs/tasks/absent.md`, want: 1},
+		{name: "existing short task is not replaced by archive", basis: `docs/tasks/both.md:2`, setup: func(t *testing.T) {
+			mustMkdir(t, filepath.Join(home, "project", "docs", "tasks"))
+			mustWrite(t, filepath.Join(home, "project", "docs", "tasks", "both.md"), []byte("one\n"))
+			mustWrite(t, filepath.Join(home, "project", "docs", "tasks-archive", "both.md"), []byte("one\ntwo\nthree\n"))
+		}, want: 1},
+		{name: "tasks directory itself is not archived", basis: `~/r/docs/tasks`, want: 1},
+		{name: "tasks trailing slash is not archived", basis: `~/r/docs/tasks/`, want: 1},
+		{name: "nested task path is not archived", basis: `docs/tasks/sub/deep.md`, want: 1},
+		{name: "archive directory is not a file", basis: `docs/tasks/folder.md`, setup: func(t *testing.T) {
+			mustMkdir(t, filepath.Join(home, "project", "docs", "tasks-archive", "folder.md"))
+		}, want: 1},
+		{name: "last tasks pair is replaced", basis: `~/r/docs/tasks/outer/docs/tasks/old.md`, setup: func(t *testing.T) {
+			mustMkdir(t, filepath.Join(home, "r", "docs", "tasks", "outer", "docs", "tasks-archive"))
+			mustWrite(t, filepath.Join(home, "r", "docs", "tasks", "outer", "docs", "tasks-archive", "old.md"), []byte("old\n"))
+		}, want: 0},
+		{name: "archive root file does not produce lookup error", basis: `~/r/docs/tasks/old.md`, setup: func(t *testing.T) {
+			mustMkdir(t, filepath.Join(home, "r", "docs"))
+			mustWrite(t, filepath.Join(home, "r", "docs", "tasks-archive"), []byte("not a directory\n"))
+		}, want: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.setup != nil {
+				tc.setup(t)
+			}
+			warnings, err := basisPathWarnings(codex, "fragment", []string{tc.basis}, filepath.Join(home, "project"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(warnings) != tc.want {
+				t.Fatalf("warnings = %v, want %d", warnings, tc.want)
+			}
+		})
+	}
+}

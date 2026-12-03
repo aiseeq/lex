@@ -9,14 +9,19 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 )
 
 var (
-	basisPathToken  = regexp.MustCompile(`(?:~/|/)[^\s,;()<>]+|[\p{L}\p{N}_.-]+(?:/[\p{L}\p{N}_.-]+)+\.[\p{L}\p{N}]+(?::[0-9]+(?:[-–][0-9]+)?)?`)
-	basisLineSuffix = regexp.MustCompile(`:([0-9]+)(?:[-–]([0-9]+))?$`)
+	basisPathToken         = regexp.MustCompile(`(?:~/|/)[^\s,;()<>]+|[\p{L}\p{N}_.-]+(?:/[\p{L}\p{N}_.-]+)+\.[\p{L}\p{N}]+(?::[0-9]+(?:[-–][0-9]+)?)?`)
+	basisLineSuffix        = regexp.MustCompile(`:([0-9]+)(?:[-–]([0-9]+))?$`)
+	basisRetiredAnnotation = regexp.MustCompile(`^\((?:файл удалён, найдено (?:0[1-9]|[12][0-9]|3[01])\.(?:0[1-9]|1[0-2])(?:\.[0-9]{4}(?:[^\p{L}\p{N}]|$)|[^.\p{L}\p{N}]|$)|прежний путь(?:[^\p{L}\p{N}_]|$))`)
 )
+
+const basisTokenTrimChars = "`'\"“”‘’«»[]{}.,;:!?…"
+const basisAnnotationTailChars = "`'\"».,;:“”"
 
 var basisEndpointRoots = map[string]bool{
 	"2.0": true, "3.0": true, "api": true, "graphql": true,
@@ -31,8 +36,14 @@ func basisPathWarnings(codex, fragment string, values []string, extraRoots ...st
 	var lookupErrors []error
 	seen := map[string]struct{}{}
 	for _, basis := range values {
+		quotes := basisQuoteSpans(basis)
 		for _, loc := range basisPathToken.FindAllStringIndex(basis, -1) {
 			token := basis[loc[0]:loc[1]]
+			ref := strings.TrimRight(token, basisTokenTrimChars)
+			refEnd := loc[0] + len(ref)
+			if basisPathIsQuotedProse(basis, loc[0], refEnd, quotes) || hasRetiredBasisAnnotation(basis[refEnd:]) {
+				continue
+			}
 			warning, err := basisTokenWarning(codex, fragment, basis, loc[0], token, seen, extraRoots)
 			if err != nil {
 				lookupErrors = append(lookupErrors, err)
@@ -45,8 +56,124 @@ func basisPathWarnings(codex, fragment string, values []string, extraRoots ...st
 	return warnings, errors.Join(lookupErrors...)
 }
 
+type basisQuoteSpan struct{ start, end int }
+
+func basisQuoteSpans(text string) []basisQuoteSpan {
+	var spans []basisQuoteSpan
+	var guillemets []int
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		switch r {
+		case '«':
+			guillemets = append(guillemets, i+size)
+		case '»':
+			if n := len(guillemets); n > 0 {
+				spans = append(spans, basisQuoteSpan{guillemets[n-1], i})
+				guillemets = guillemets[:n-1]
+			}
+		}
+		i += size
+	}
+	return append(spans, basisStraightQuoteSpans(text)...)
+}
+
+func basisStraightQuoteSpans(text string) []basisQuoteSpan {
+	var spans []basisQuoteSpan
+	pending := -1
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r == '"' {
+			if pending >= 0 && basisCanCloseStraightQuote(text, i, i+size) {
+				spans = append(spans, basisQuoteSpan{pending + size, i})
+				pending = -1
+			} else if basisCanOpenStraightQuote(text, i) {
+				pending = i
+			}
+		}
+		i += size
+	}
+	return spans
+}
+
+func basisCanOpenStraightQuote(text string, at int) bool {
+	if at+1 < len(text) {
+		r, _ := utf8.DecodeRuneInString(text[at+1:])
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+	if at == 0 {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(text[:at])
+	return unicode.IsSpace(r) || strings.ContainsRune("([{«", r)
+}
+
+func basisCanCloseStraightQuote(text string, at, after int) bool {
+	previous, _ := utf8.DecodeLastRuneInString(text[:at])
+	if unicode.IsSpace(previous) {
+		return false
+	}
+	if after >= len(text) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(text[after:])
+	if strings.ContainsRune("([{«", r) {
+		return false
+	}
+	return unicode.IsSpace(r) || unicode.IsPunct(r)
+}
+
+func basisPathIsQuotedProse(text string, start, end int, spans []basisQuoteSpan) bool {
+	for _, span := range spans {
+		if start < span.start || end > span.end {
+			continue
+		}
+		for word := range strings.FieldsSeq(text[span.start:span.end]) {
+			if !basisPathToken.MatchString(word) && strings.ContainsFunc(word, unicode.IsLetter) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasRetiredBasisAnnotation(rest string) bool {
+	i := 0
+	for i < len(rest) {
+		r, size := utf8.DecodeRuneInString(rest[i:])
+		if !strings.ContainsRune(basisAnnotationTailChars, r) {
+			break
+		}
+		i += size
+	}
+	if i < len(rest) && rest[i] == ' ' {
+		i++
+	}
+	return validRetiredBasisAnnotation(rest[i:])
+}
+
+func validRetiredBasisAnnotation(annotation string) bool {
+	if !basisRetiredAnnotation.MatchString(annotation) {
+		return false
+	}
+	depth := 0
+	for _, r := range annotation {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func basisTokenWarning(codex, fragment, basis string, start int, token string, seen map[string]struct{}, extraRoots []string) (string, error) {
-	ref := strings.TrimRight(token, "`'\"“”‘’«»[]{}.,;:!?…")
+	ref := strings.TrimRight(token, basisTokenTrimChars)
 	if isNonFileBasisReference(basis, start, ref) || ref == "" {
 		return "", nil
 	}
@@ -104,17 +231,60 @@ func parseBasisLine(value string) (int, bool) {
 
 func basisReferenceExists(codex, ref string, line int, extraRoots ...string) (bool, error) {
 	var lookupErrors []error
-	for _, target := range basisReferenceTargets(codex, ref, extraRoots...) {
-		exists, err := basisTargetExists(target, line)
-		if err != nil {
-			lookupErrors = append(lookupErrors, err)
+	targets := basisReferenceTargets(codex, ref, extraRoots...)
+	primaryFound := false
+	for _, target := range targets {
+		_, err := os.Stat(target)
+		if err == nil {
+			primaryFound = true
+			exists, err := basisTargetExists(target, line)
+			if err != nil {
+				lookupErrors = append(lookupErrors, err)
+			} else if exists {
+				return true, nil
+			}
 			continue
 		}
-		if exists {
+		if !errors.Is(err, os.ErrNotExist) {
+			lookupErrors = append(lookupErrors, fmt.Errorf("stat %q: %w", target, err))
+		}
+	}
+	if primaryFound {
+		return false, errors.Join(lookupErrors...)
+	}
+	for _, target := range targets {
+		archived := basisArchivedTarget(target)
+		if archived == "" {
+			continue
+		}
+		info, err := os.Stat(archived)
+		if err != nil {
+			if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			lookupErrors = append(lookupErrors, fmt.Errorf("stat archived basis reference %q: %w", archived, err))
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		exists, err := basisTargetExists(archived, line)
+		if err != nil {
+			lookupErrors = append(lookupErrors, err)
+		} else if exists {
 			return true, nil
 		}
 	}
 	return false, errors.Join(lookupErrors...)
+}
+
+func basisArchivedTarget(target string) string {
+	tasks := filepath.Dir(target)
+	docs := filepath.Dir(tasks)
+	if filepath.Base(tasks) != "tasks" || filepath.Base(docs) != "docs" {
+		return ""
+	}
+	return filepath.Join(docs, "tasks-archive", filepath.Base(target))
 }
 
 func basisReferenceTargets(codex, ref string, extraRoots ...string) []string {
