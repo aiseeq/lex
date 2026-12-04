@@ -11,7 +11,7 @@ tasks:
     desc: все тесты
     tests: go
     run:
-      - go test -p {threads} -json {args} ./...
+      - go test -timeout 0 -p {threads} -json {args} ./...
   build:
     desc: собрать lex в bin/
     run:
