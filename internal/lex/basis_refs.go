@@ -17,7 +17,7 @@ import (
 var (
 	basisPathToken         = regexp.MustCompile(`(?:~/|/)[^\s,;()<>]+|[\p{L}\p{N}_.-]+(?:/[\p{L}\p{N}_.-]+)+\.[\p{L}\p{N}]+(?::[0-9]+(?:[-–][0-9]+)?)?`)
 	basisLineSuffix        = regexp.MustCompile(`:([0-9]+)(?:[-–]([0-9]+))?$`)
-	basisRetiredAnnotation = regexp.MustCompile(`^\((?:файл удалён, найдено (?:0[1-9]|[12][0-9]|3[01])\.(?:0[1-9]|1[0-2])(?:\.[0-9]{4}(?:[^\p{L}\p{N}]|$)|[^.\p{L}\p{N}]|$)|прежний путь(?:[^\p{L}\p{N}_]|$))`)
+	basisRetiredAnnotation = regexp.MustCompile(`^\((?:файл удалён, найдено (?:0[1-9]|[12][0-9]|3[01])\.(?:0[1-9]|1[0-2])(?:\.[0-9]{4}(?:[^\p{L}\p{N}]|$)|[^.\p{L}\p{N}]|$)|прежний путь\))`)
 )
 
 const basisTokenTrimChars = "`'\"“”‘’«»[]{}.,;:!?…"
@@ -253,38 +253,38 @@ func basisReferenceExists(codex, ref string, line int, extraRoots ...string) (bo
 		return false, errors.Join(lookupErrors...)
 	}
 	for _, target := range targets {
-		archived := basisArchivedTarget(target)
-		if archived == "" {
-			continue
-		}
-		info, err := os.Stat(archived)
-		if err != nil {
-			if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, os.ErrNotExist) {
+		for _, archived := range basisArchivedTargets(target) {
+			info, err := os.Stat(archived)
+			if err != nil {
+				if !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, os.ErrNotExist) {
+					lookupErrors = append(lookupErrors, fmt.Errorf("stat archived basis reference %q: %w", archived, err))
+				}
 				continue
 			}
-			lookupErrors = append(lookupErrors, fmt.Errorf("stat archived basis reference %q: %w", archived, err))
-			continue
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		exists, err := basisTargetExists(archived, line)
-		if err != nil {
-			lookupErrors = append(lookupErrors, err)
-		} else if exists {
-			return true, nil
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			exists, err := basisTargetExists(archived, line)
+			if err != nil {
+				lookupErrors = append(lookupErrors, err)
+			} else if exists {
+				return true, nil
+			}
 		}
 	}
 	return false, errors.Join(lookupErrors...)
 }
 
-func basisArchivedTarget(target string) string {
+// basisArchivedTargets returns the places tk archive moves docs/tasks/<file> to:
+// docs/tasks-archive, or docs/tasks/archive when docs/tasks is a symlink.
+func basisArchivedTargets(target string) []string {
 	tasks := filepath.Dir(target)
 	docs := filepath.Dir(tasks)
 	if filepath.Base(tasks) != "tasks" || filepath.Base(docs) != "docs" {
-		return ""
+		return nil
 	}
-	return filepath.Join(docs, "tasks-archive", filepath.Base(target))
+	name := filepath.Base(target)
+	return []string{filepath.Join(docs, "tasks-archive", name), filepath.Join(tasks, "archive", name)}
 }
 
 func basisReferenceTargets(codex, ref string, extraRoots ...string) []string {

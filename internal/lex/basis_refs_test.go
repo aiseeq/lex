@@ -162,7 +162,9 @@ func TestBasisPathSpecialCases(t *testing.T) {
 		{name: "deleted dated path is ignored", basis: `~/missing.md (файл удалён, найдено 03.12)`, want: 0},
 		{name: "deleted dated year path is ignored", basis: `~/missing.md" (файл удалён, найдено 03.12.2026: по архиву)`, want: 0},
 		{name: "deleted guillemet path is ignored", basis: `~/missing.md» (файл удалён, найдено 03.12)`, want: 0},
-		{name: "previous path is ignored", basis: "~/missing.md` (прежний путь из записи)", want: 0},
+		{name: "previous path is ignored", basis: "~/missing.md` (прежний путь)", want: 0},
+		{name: "previous path with other text is warned", basis: "~/missing.md (прежний путь из записи)", want: 1},
+		{name: "previous path naming the old path is warned", basis: "~/missing.md (прежний путь `~/project/docs/tasks/old.md`)", want: 1},
 		{name: "deleted path without date is warned", basis: `~/missing.md (файл удалён)`, want: 1},
 		{name: "deleted path annotation must be adjacent", basis: `~/missing.md пояснение (файл удалён, найдено 03.12)`, want: 1},
 		{name: "deleted path annotation must close", basis: `~/missing.md (файл удалён, найдено 03.12`, want: 1},
@@ -189,6 +191,24 @@ func TestBasisPathSpecialCases(t *testing.T) {
 		{name: "archive relative path and line", basis: `docs/tasks/old.md:2`, want: 0},
 		{name: "archive home path and line", basis: `~/project/docs/tasks/old.md:2`, want: 0},
 		{name: "archive absolute path and line", basis: filepath.Join(home, "project", "docs", "tasks", "old.md") + ":2", want: 0},
+		{name: "archive line past the end is warned", basis: `docs/tasks/old.md:3`, want: 1},
+		{name: "archive inside tasks", basis: `docs/tasks/inner.md:1`, setup: func(t *testing.T) {
+			mustMkdir(t, filepath.Join(home, "project", "docs", "tasks", "archive"))
+			mustWrite(t, filepath.Join(home, "project", "docs", "tasks", "archive", "inner.md"), []byte("one\n"))
+		}, want: 0},
+		{name: "archive inside tasks with line past the end is warned", basis: `docs/tasks/inner.md:2`, setup: func(t *testing.T) {
+			mustMkdir(t, filepath.Join(home, "project", "docs", "tasks", "archive"))
+			mustWrite(t, filepath.Join(home, "project", "docs", "tasks", "archive", "inner.md"), []byte("one\n"))
+		}, want: 1},
+		{name: "folder other than docs has no archive", basis: `~/other/mydocs/tasks/old.md`, setup: func(t *testing.T) {
+			mustMkdir(t, filepath.Join(home, "other", "mydocs", "tasks-archive"))
+			mustWrite(t, filepath.Join(home, "other", "mydocs", "tasks-archive", "old.md"), []byte("one\n"))
+		}, want: 1},
+		{name: "folder other than tasks has no archive", basis: `~/other/docs/notes/old.md`, setup: func(t *testing.T) {
+			mustMkdir(t, filepath.Join(home, "other", "docs", "tasks-archive"))
+			mustWrite(t, filepath.Join(home, "other", "docs", "tasks-archive", "old.md"), []byte("one\n"))
+		}, want: 1},
+		{name: "straight quote before a letter does not close", basis: `"~/missing.md слово"дальше`, want: 1},
 		{name: "archive missing remains warned", basis: `docs/tasks/absent.md`, want: 1},
 		{name: "existing short task is not replaced by archive", basis: `docs/tasks/both.md:2`, setup: func(t *testing.T) {
 			mustMkdir(t, filepath.Join(home, "project", "docs", "tasks"))
