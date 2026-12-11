@@ -122,6 +122,8 @@ func TestRuleCodeTargetChanged(t *testing.T) {
 		{"status above the manual part", mechanisms, "Статус: актуальна - a\n## Важно знать\nnote", "Статус: УСТАРЕЛА - b\n## Важно знать\nnote", false},
 		{"status in the manual part", mechanisms, "## Важно знать\nСтатус: актуальна - a", "## Важно знать\nСтатус: УСТАРЕЛА - b", true},
 		{"another line in the manual part", mechanisms, "## Важно знать\nnote", "## Важно знать\nedited note", true},
+		{"line that only starts like a status", mechanisms, "Статус: актуальная сводка A", "Статус: актуальная сводка B", true},
+		{"indented manual heading", mechanisms, "    ## Важно знать\nСтатус: актуальна - a", "    ## Важно знать\nСтатус: УСТАРЕЛА - b", false},
 		{"status to gone", mechanisms, "Статус: актуальна - a", "Статус: ПРОПАЛ - c", true},
 		{"status and another line", mechanisms, "Статус: актуальна - a\nЧто: x", "Статус: УСТАРЕЛА - b\nЧто: y", true},
 		{"status inside a line", mechanisms, "Что: Статус: актуальна - a", "Что: Статус: УСТАРЕЛА - b", true},

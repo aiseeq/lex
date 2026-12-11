@@ -167,7 +167,7 @@ func codeTargetHash(target string) (string, error) {
 // cardStatuses start the status line of a mechanism card whose sources still exist: it flips back and
 // forth as the sources are touched, while the rest of the card stays the same. The status of a card
 // whose source is gone («Статус: ПРОПАЛ») is not here: the rule has lost what it links to.
-var cardStatuses = [][]byte{[]byte("Статус: актуальна"), []byte("Статус: УСТАРЕЛА")}
+var cardStatuses = [][]byte{[]byte("Статус: актуальна - "), []byte("Статус: УСТАРЕЛА - ")}
 
 // cardManualHeading starts the part of a mechanism card written by hand.
 const cardManualHeading = "## Важно знать"
@@ -181,7 +181,7 @@ func cardContent(target string, b []byte) []byte {
 		if bytes.HasPrefix(trimmed, []byte("<!-- stamp:")) && bytes.HasSuffix(trimmed, []byte("-->")) {
 			continue
 		}
-		if string(trimmed) == cardManualHeading {
+		if string(bytes.TrimRight(line, "\r\n")) == cardManualHeading {
 			generated = false
 		}
 		if generated && slices.ContainsFunc(cardStatuses, func(status []byte) bool { return bytes.HasPrefix(line, status) }) {
