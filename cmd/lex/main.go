@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"unicode"
@@ -75,7 +76,7 @@ func helpText() string {
 	for _, command := range commandHelpTable {
 		b.WriteString(commandHelpLine(command))
 	}
-	b.WriteString("\nподробно: lex guide\n")
+	b.WriteString("  --version — напечатать коммит сборки.\n\nподробно: lex guide\n")
 	return b.String()
 }
 
@@ -148,6 +149,14 @@ func run(args []string) error {
 		fmt.Print(guideText)
 		return nil
 	}
+	if len(args) == 1 && args[0] == "--version" {
+		version, err := buildVersion(debug.ReadBuildInfo())
+		if err != nil {
+			return err
+		}
+		fmt.Println(version)
+		return nil
+	}
 	if len(args) == 0 {
 		return usageError{message: helpText(), help: true}
 	}
@@ -171,6 +180,28 @@ func run(args []string) error {
 	}
 	return dispatch(opts)
 }
+
+// buildVersion names the commit of the build. graft keys its gate passes by this line, so a build that no commit
+// describes has no version: two such builds would look the same.
+func buildVersion(info *debug.BuildInfo, ok bool) (string, error) {
+	if !ok {
+		return "", errors.New("lex --version: no build information")
+	}
+	var revision, modified string
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			modified = setting.Value
+		}
+	}
+	if revision == "" || modified != "false" {
+		return "", fmt.Errorf("lex --version: not built from a clean commit (vcs.revision=%q, vcs.modified=%q)", revision, modified)
+	}
+	return "lex " + revision, nil
+}
+
 func parseArguments(args []string) (cliOptions, error) {
 	if len(args) == 0 {
 		return cliOptions{}, usage("usage: lex import|build --codex DIR")

@@ -40,14 +40,13 @@ func TestAbsorbRepeatedPartRefusalNamesCopies(t *testing.T) {
 				original = []byte("# T\n\n- one\n\n- two\n\n")
 			}
 			codex, out := setupRepeatedPartAdviceFixture(t, original, tc.header)
-			before := treeBytes(t, codex)
 			file, err := os.ReadFile(out)
 			if err != nil {
 				t.Fatal(err)
 			}
 			file = tc.edit(file)
 			mustWrite(t, out, file)
-			before = treeBytes(t, codex)
+			before := treeBytes(t, codex)
 			err = Absorb(codex, out, AbsorbOptions{})
 			if err == nil {
 				t.Fatal("Absorb accepted distinct edits")

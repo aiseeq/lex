@@ -15,7 +15,7 @@ func moveFixture(t *testing.T, printed, header bool) (string, string, string, ma
 	if len(m.parts) < 3 {
 		t.Fatalf("fixture parts = %v, want at least three", m.parts)
 	}
-	setPurposeGoals(t, codex, mp, m, "reason first", "reason second", "reason third")
+	setPurposeGoals(t, codex, mp, "reason first", "reason second", "reason third")
 	m = mustReadManifest(t, mp)
 	if printed {
 		purposeSet(t, codex, true)

@@ -144,7 +144,7 @@ func TestAbsorbRoundTripInsertBelowPurpose(t *testing.T) {
 func TestAbsorbRoundTripTwoInsertionsAndEditBelow(t *testing.T) {
 	codex, out, manifestPath, m := purposeFixture(t, "- first\n\n- second\n\n- third\n\n- fourth\n")
 	purposeSet(t, codex, true)
-	setPurposeGoals(t, codex, manifestPath, m, "first", "second", "third", "fourth")
+	setPurposeGoals(t, codex, manifestPath, "first", "second", "third", "fourth")
 	m = mustReadManifest(t, manifestPath)
 	fourth := m.parts[3]
 	if err := Build(codex, false); err != nil {
@@ -171,7 +171,7 @@ func TestAbsorbRoundTripTwoInsertionsAndEditBelow(t *testing.T) {
 func TestAbsorbRoundTripAddedLineNextToEditedNeighbour(t *testing.T) {
 	codex, out, manifestPath, m := purposeFixture(t, "- first\n- second\n")
 	purposeSet(t, codex, true)
-	setPurposeGoals(t, codex, manifestPath, m, "first", "second")
+	setPurposeGoals(t, codex, manifestPath, "first", "second")
 	m = mustReadManifest(t, manifestPath)
 	first, second := m.parts[0], m.parts[1]
 	if err := Build(codex, false); err != nil {
@@ -240,10 +240,9 @@ func mustReadManifest(t *testing.T, path string) manifest {
 	return m
 }
 
-func setPurposeGoals(t *testing.T, codex, manifestPath string, m manifest, goals ...string) {
+func setPurposeGoals(t *testing.T, codex, manifestPath string, goals ...string) {
 	t.Helper()
 	for i, goal := range goals {
-		m = mustReadManifest(t, manifestPath)
-		purposeFragment(t, codex, manifestPath, m, i, goal)
+		purposeFragment(t, codex, manifestPath, mustReadManifest(t, manifestPath), i, goal)
 	}
 }

@@ -127,7 +127,7 @@ func TestAbsorbMoveSplitRuleKeepsPurposeOnTheRuleLine(t *testing.T) {
 			goals[i] = "reason two"
 		}
 	}
-	setPurposeGoals(t, codex, mp, m, goals...)
+	setPurposeGoals(t, codex, mp, goals...)
 	if err := Build(codex, false); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestAbsorbMoveKeepsGoalsOfRepeatedRules(t *testing.T) {
 			if len(m.parts) != len(tc.goals) {
 				t.Fatalf("parts = %v", m.parts)
 			}
-			setPurposeGoals(t, codex, mp, m, tc.goals...)
+			setPurposeGoals(t, codex, mp, tc.goals...)
 			if err := Build(codex, false); err != nil {
 				t.Fatal(err)
 			}
@@ -273,7 +273,7 @@ func TestAbsorbMoveEditDoesNotReplaceGoalFragment(t *testing.T) {
 			if len(m.parts) != len(goals) {
 				t.Fatalf("BROKEN части %v, целей %d", m.parts, len(goals))
 			}
-			setPurposeGoals(t, codex, mp, m, goals...)
+			setPurposeGoals(t, codex, mp, goals...)
 			if err := Build(codex, false); err != nil {
 				t.Fatal(err)
 			}
@@ -345,8 +345,8 @@ func TestAbsorbSharedFragmentLeavingOneFileIsNotLost(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := "# Guide\n\n## Tasks\n- Alpha rule\n- Beta rule\n"
-			codex, out, mp, m := purposeFixture(t, input)
-			setPurposeGoals(t, codex, mp, m, "", "", "ga", "gb")
+			codex, out, mp, _ := purposeFixture(t, input)
+			setPurposeGoals(t, codex, mp, "", "", "ga", "gb")
 			data, err := os.ReadFile(mp)
 			if err != nil {
 				t.Fatal(err)

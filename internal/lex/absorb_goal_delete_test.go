@@ -11,12 +11,9 @@ import (
 
 func goalDeleteFixture(t *testing.T, input string, goals []string) (string, string, string, manifest) {
 	t.Helper()
-	codex, out, manifestPath, m := purposeFixture(t, input)
+	codex, out, manifestPath, _ := purposeFixture(t, input)
 	purposeSet(t, codex, true)
-	for i, goal := range goals {
-		m = mustReadManifest(t, manifestPath)
-		purposeFragment(t, codex, manifestPath, m, i, goal)
-	}
+	setPurposeGoals(t, codex, manifestPath, goals...)
 	if err := Build(codex, false); err != nil {
 		t.Fatal(err)
 	}
