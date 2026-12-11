@@ -150,7 +150,7 @@ func run(args []string) error {
 		return nil
 	}
 	if len(args) == 1 && args[0] == "--version" {
-		version, err := buildVersion(debug.ReadBuildInfo())
+		version, err := buildVersion(readBuildInfo())
 		if err != nil {
 			return err
 		}
@@ -180,6 +180,8 @@ func run(args []string) error {
 	}
 	return dispatch(opts)
 }
+
+var readBuildInfo = debug.ReadBuildInfo
 
 // buildVersion names the commit of the build. graft keys its gate passes by this line, so a build that no commit
 // describes has no version: two such builds would look the same.

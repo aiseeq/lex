@@ -387,6 +387,9 @@ func TestGuideFlagsExist(t *testing.T) {
 			continue
 		}
 		seen[flag] = true
+		if flag == "--version" {
+			continue // A command of its own: TestVersionCommand runs it.
+		}
 		if flag == "--codex" {
 			if _, err := parseArguments([]string{"build", flag, "codex"}); err != nil {
 				t.Errorf("documented flag %s is rejected by argument parser: %v", flag, err)

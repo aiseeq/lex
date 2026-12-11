@@ -34,10 +34,20 @@ func TestBuildVersion(t *testing.T) {
 	}
 }
 
-// Whether the test binary knows its commit depends on the build, but the command is known either way.
-func TestVersionCommandIsKnown(t *testing.T) {
-	_, err := captureRun(t, "--version")
-	if err != nil && exitCode(err) == 2 {
-		t.Fatalf("lex --version error = %v, want not a usage error", err)
+func TestVersionCommand(t *testing.T) {
+	modified := "false"
+	original := readBuildInfo
+	t.Cleanup(func() { readBuildInfo = original })
+	readBuildInfo = func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{Settings: []debug.BuildSetting{
+			{Key: "vcs.revision", Value: "abc123"}, {Key: "vcs.modified", Value: modified},
+		}}, true
+	}
+	if got, err := captureRun(t, "--version"); err != nil || got != "lex abc123\n" {
+		t.Fatalf("lex --version = %q, %v", got, err)
+	}
+	modified = "true"
+	if got, err := captureRun(t, "--version"); err == nil || got != "" {
+		t.Fatalf("lex --version of an uncommitted build = %q, %v; want an error", got, err)
 	}
 }
