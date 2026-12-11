@@ -109,6 +109,40 @@ func TestRuleCodeTargetChanged(t *testing.T) {
 			t.Fatalf("stamp changed: warnings %v, error %v", w, err)
 		}
 	})
+	// Only the status of a generated mechanism card is bookkeeping: elsewhere, and for a card whose
+	// source is gone, the same line is content.
+	const mechanisms = ".claude/improve/mechanisms/card.md"
+	for _, c := range []struct {
+		name, path, before, after string
+		changed                   bool
+	}{
+		{"status to stale", mechanisms, "Статус: актуальна - a", "Статус: УСТАРЕЛА - b", false},
+		{"status to fresh", mechanisms, "Статус: УСТАРЕЛА - b", "Статус: актуальна - a", false},
+		{"stamp and status", mechanisms, "<!-- stamp: v5 file@1 -->\nСтатус: актуальна - a", "<!-- stamp: v5 file@2 -->\nСтатус: УСТАРЕЛА - b", false},
+		{"status to gone", mechanisms, "Статус: актуальна - a", "Статус: ПРОПАЛ - c", true},
+		{"status and another line", mechanisms, "Статус: актуальна - a\nЧто: x", "Статус: УСТАРЕЛА - b\nЧто: y", true},
+		{"status inside a line", mechanisms, "Что: Статус: актуальна - a", "Что: Статус: УСТАРЕЛА - b", true},
+		{"status of another file", "docs/card.md", "Статус: актуальна - a", "Статус: УСТАРЕЛА - b", true},
+		{"status in a nested folder", ".claude/improve/mechanisms/old/card.md", "Статус: актуальна - a", "Статус: УСТАРЕЛА - b", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			codex, _, frag, _ := ruleCodeFixture(t)
+			card := filepath.Join(t.TempDir(), filepath.FromSlash(c.path))
+			if err := os.MkdirAll(filepath.Dir(card), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, card, []byte("# card\n"+c.before+"\ncontents\n"))
+			linkRule(t, codex, frag, card)
+			mustWrite(t, card, []byte("# card\n"+c.after+"\ncontents\n"))
+			debt, err := CodeDebt(codex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed := len(debt) == 1 && strings.Contains(debt[0], "target changed"); changed != c.changed || len(debt) != btoi(c.changed) {
+				t.Fatalf("debt %v, want changed %v", debt, c.changed)
+			}
+		})
+	}
 	t.Run("neighbor test only", func(t *testing.T) {
 		codex, _, frag, _ := ruleCodeFixture(t)
 		repo := t.TempDir()

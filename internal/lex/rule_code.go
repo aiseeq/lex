@@ -134,7 +134,7 @@ func codeTargetHash(target string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("read card %s: %w", target, err)
 		}
-		return sha(cardWithoutStamps(b)), nil
+		return sha(cardContent(target, b)), nil
 	}
 	parts := strings.Split(target, ":")
 	if len(parts) != 3 || !filepath.IsAbs(parts[0]) || parts[1] == "" || !strings.HasPrefix(parts[2], "Test") {
@@ -164,11 +164,21 @@ func codeTargetHash(target string) (string, error) {
 	return "", fmt.Errorf("test %s in %s: %w", parts[2], dir, os.ErrNotExist)
 }
 
-func cardWithoutStamps(b []byte) []byte {
+// cardStatuses start the status line of a mechanism card whose sources still exist: it flips back and
+// forth as the sources are touched, while the rest of the card stays the same. The status of a card
+// whose source is gone («Статус: ПРОПАЛ») is not here: the rule has lost what it links to.
+var cardStatuses = [][]byte{[]byte("Статус: актуальна"), []byte("Статус: УСТАРЕЛА")}
+
+// cardContent is a card without its bookkeeping: the stamps and, in a generated mechanism card, the status.
+func cardContent(target string, b []byte) []byte {
+	mechanism := strings.HasSuffix(filepath.ToSlash(filepath.Dir(target)), "/.claude/improve/mechanisms")
 	var result []byte
 	for _, line := range bytes.SplitAfter(b, []byte("\n")) {
 		trimmed := bytes.TrimSpace(line)
 		if bytes.HasPrefix(trimmed, []byte("<!-- stamp:")) && bytes.HasSuffix(trimmed, []byte("-->")) {
+			continue
+		}
+		if mechanism && slices.ContainsFunc(cardStatuses, func(status []byte) bool { return bytes.HasPrefix(line, status) }) {
 			continue
 		}
 		result = append(result, line...)
