@@ -169,16 +169,22 @@ func codeTargetHash(target string) (string, error) {
 // whose source is gone («Статус: ПРОПАЛ») is not here: the rule has lost what it links to.
 var cardStatuses = [][]byte{[]byte("Статус: актуальна"), []byte("Статус: УСТАРЕЛА")}
 
-// cardContent is a card without its bookkeeping: the stamps and, in a generated mechanism card, the status.
+// cardManualHeading starts the part of a mechanism card written by hand.
+const cardManualHeading = "## Важно знать"
+
+// cardContent is a card without its bookkeeping: the stamps and, in the generated part of a mechanism card, the status.
 func cardContent(target string, b []byte) []byte {
-	mechanism := strings.HasSuffix(filepath.ToSlash(filepath.Dir(target)), "/.claude/improve/mechanisms")
+	generated := strings.HasSuffix(filepath.ToSlash(filepath.Dir(target)), "/.claude/improve/mechanisms")
 	var result []byte
 	for _, line := range bytes.SplitAfter(b, []byte("\n")) {
 		trimmed := bytes.TrimSpace(line)
 		if bytes.HasPrefix(trimmed, []byte("<!-- stamp:")) && bytes.HasSuffix(trimmed, []byte("-->")) {
 			continue
 		}
-		if mechanism && slices.ContainsFunc(cardStatuses, func(status []byte) bool { return bytes.HasPrefix(line, status) }) {
+		if string(trimmed) == cardManualHeading {
+			generated = false
+		}
+		if generated && slices.ContainsFunc(cardStatuses, func(status []byte) bool { return bytes.HasPrefix(line, status) }) {
 			continue
 		}
 		result = append(result, line...)
