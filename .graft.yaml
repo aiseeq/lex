@@ -9,6 +9,7 @@ staticcheck: {enabled: true}
 tasks:
   test:
     desc: все тесты
+    heavy: true
     tests: go
     run:
       - go test -timeout 0 -p {threads} -json {args} ./...
