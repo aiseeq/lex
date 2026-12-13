@@ -99,22 +99,36 @@ func TestRuleAndKindConflictIsProblem(t *testing.T) {
 	raw = append(bytes.Clone(raw[:closeAt]), append([]byte("вид: шаг\n"), raw[closeAt:]...)...)
 	mustWrite(t, frag, raw)
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
-	if err == nil || !strings.Contains(err.Error(), "тип") || !strings.Contains(err.Error(), "вид") {
-		t.Fatalf("check error = %v, want problem naming тип and вид", err)
+	if err != nil || countWarningsContaining(warnings, "fragment header cannot combine тип: правило and non-empty вид") != 1 {
+		t.Fatalf("check warnings = %v, error = %v; want visible warning naming тип and вид", warnings, err)
 	}
 	if countWarningsContaining(warnings, frag+": rule has empty") != 0 {
 		t.Fatalf("conflicting header emitted rule warnings: %v", warnings)
+	}
+	mustWrite(t, frag, bytes.Replace(raw, []byte("вид: шаг\n"), nil, 1))
+	warnings, err = CheckWithWarnings(codex, CheckOptions{})
+	if err != nil || countWarningsContaining(warnings, "fragment header cannot combine тип: правило") != 0 {
+		t.Fatalf("clean rule header must not warn about a conflict: warnings=%v error=%v", warnings, err)
 	}
 }
 
 func TestRuleTypeWithHeadingsIsHeaderProblem(t *testing.T) {
 	codex, _, frag := ruleBasisFixture(t, "## Раздел\n", "цель: ", "основание: источник", "снять_когда: условие")
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
-	if err == nil || !strings.Contains(err.Error(), "fragment header cannot combine тип: правило and a headings-only body") {
-		t.Fatalf("check error = %v, want the existing rule/kind header problem", err)
+	if err != nil || countWarningsContaining(warnings, "fragment header cannot combine тип: правило and a headings-only body") != 1 {
+		t.Fatalf("check warnings = %v, error = %v; want visible headings-only warning", warnings, err)
 	}
 	if countWarningsContaining(warnings, frag+": rule has empty") != 0 {
 		t.Fatalf("invalid header emitted rule warnings: %v", warnings)
+	}
+	raw, err := os.ReadFile(frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, frag, bytes.Replace(raw, []byte("тип: правило\n"), nil, 1))
+	warnings, err = CheckWithWarnings(codex, CheckOptions{})
+	if err != nil || countWarningsContaining(warnings, "headings-only body") != 0 {
+		t.Fatalf("clean heading fragment must not warn about a rule conflict: warnings=%v error=%v", warnings, err)
 	}
 }
 

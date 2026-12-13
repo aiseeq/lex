@@ -254,8 +254,9 @@ func TestRuleRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, record, bytes.Replace(b, []byte("запись: true\n"), nil, 1))
-	if _, err := CheckWithWarnings(codex, CheckOptions{}); err == nil {
-		t.Fatal("unmarked orphan accepted")
+	warnings, err := CheckWithWarnings(codex, CheckOptions{})
+	if err != nil || countWarningsContaining(warnings, "fragment is not in any manifest") == 0 {
+		t.Fatalf("unmarked orphan must warn and pass, warnings=%v error=%v", warnings, err)
 	}
 }
 

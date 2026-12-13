@@ -220,20 +220,9 @@ func codeLinkWarnings(path string, raw []byte, cache codeTargetCache) []string {
 }
 
 func diskRecordWarnings(codex string, referenced map[string]bool, cache codeTargetCache) ([]string, error) {
-	root := filepath.Join(codex, "frag")
 	var warnings []string
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() || filepath.Ext(path) != ".md" {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if referenced[strings.TrimSuffix(filepath.ToSlash(rel), ".md")] {
+	err := walkFragmentFiles(codex, func(path, id string) error {
+		if referenced[id] {
 			return nil
 		}
 		b, err := os.ReadFile(path)
@@ -242,7 +231,7 @@ func diskRecordWarnings(codex string, referenced map[string]bool, cache codeTarg
 		}
 		if fragmentIsRecord(b) {
 			warnings = append(warnings, codeLinkWarnings(path, b, cache)...)
-			warnings = append(warnings, overrideWarnings(codex, strings.TrimSuffix(filepath.ToSlash(rel), ".md"), b, os.ReadFile)...)
+			warnings = append(warnings, overrideWarnings(codex, id, b, os.ReadFile)...)
 		}
 		return nil
 	})

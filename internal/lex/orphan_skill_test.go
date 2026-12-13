@@ -236,3 +236,25 @@ func TestTextRefExceptionAcceptsKindFive(t *testing.T) {
 		t.Fatalf("исключение kind 6 должно отклоняться с «kind 1–5»: %v", err)
 	}
 }
+
+func TestTextRefExceptionWithoutReasonStillApplies(t *testing.T) {
+	codex := filepath.Join(t.TempDir(), "codex")
+	if err := os.MkdirAll(codex, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"text_refs":{"exceptions":[{"path":"skills/sample/loose.md","kind":5,"contains":"# Sample heading"}]}}`
+	if err := os.WriteFile(filepath.Join(codex, "tools.json"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := (&corpusReader{}).textRefSettings(codex)
+	if err != nil {
+		t.Fatalf("read reasonless exception: %v", err)
+	}
+	path := filepath.Join(filepath.Dir(codex), "skills", "sample", "loose.md")
+	corpus := textCorpus{path: []byte("# Sample heading\n")}
+	finding := textRefFinding{kind: 5, path: path, text: "# Sample heading", missing: "orphan"}
+	filtered, unused := applyTextRefExceptions(corpus, []textRefFinding{finding}, settings.TextRefs.Exceptions, filepath.Dir(codex))
+	if len(filtered) != 0 || len(unused) != 0 {
+		t.Fatalf("reasonless exception should remain active: findings=%v unused=%v", filtered, unused)
+	}
+}

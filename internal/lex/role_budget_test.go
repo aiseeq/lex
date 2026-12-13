@@ -163,6 +163,42 @@ func TestCheckWithMalformedRolesDoesNotReportRoleBudgetSummary(t *testing.T) {
 	}
 }
 
+func TestCheckWithTextRefErrorStillChecksRoles(t *testing.T) {
+	codex, _ := roleBudgetFixture(t)
+	root := filepath.Dir(codex)
+	if err := importData(codex, filepath.Join(root, "decisions.md"), "decisions.md", []byte("## existing-review-note\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := importData(codex, filepath.Join(root, "references.md"), "references.md", []byte("decisions.md absent-review-note\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	rolesPath := filepath.Join(codex, "roles.tsv")
+	t.Run("valid roles keep budget warning", func(t *testing.T) {
+		roles := "роль\tпредел\tманифесты\nмастер\t1\tgit-alpha-CLAUDE.md git-beta-CLAUDE.md\n"
+		mustWrite(t, rolesPath, []byte(roles))
+		warnings, err := CheckWithWarnings(codex, CheckOptions{})
+		if err == nil || !strings.Contains(err.Error(), "absent-review-note") {
+			t.Fatalf("CheckWithWarnings error = %v, want missing decision reference", err)
+		}
+		if !strings.Contains(strings.Join(warnings, "\n"), "роль мастер: правил 2, предел 1") {
+			t.Fatalf("role budget warning disappeared with text reference error: %v", warnings)
+		}
+	})
+	t.Run("malformed roles error is retained", func(t *testing.T) {
+		mustWrite(t, rolesPath, []byte("bad header\n"))
+		warnings, err := CheckWithWarnings(codex, CheckOptions{})
+		if err == nil || !strings.Contains(err.Error(), "absent-review-note") || !strings.Contains(err.Error(), "invalid roles.tsv header") {
+			t.Fatalf("CheckWithWarnings error = %v, want text reference and invalid roles errors", err)
+		}
+		if strings.Contains(RuleWarningSummary(warnings), "сборок сверх предела роли") {
+			t.Fatalf("malformed roles.tsv emitted role budget summary: %v", warnings)
+		}
+	})
+}
+
 func TestRoleBuildsUnknownTokenIsFormatError(t *testing.T) {
 	codex, _ := roleBudgetFixture(t)
 	roles := "роль\tпредел\tманифесты\nмастер\t256\t{unknown}\n"

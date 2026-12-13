@@ -373,6 +373,55 @@ func TestCheckOutputsUnderKnowsCodexSkills(t *testing.T) {
 	}
 }
 
+func TestCheckOutputsUnderStillReportsAllTextRefConfigErrors(t *testing.T) {
+	cases := []struct {
+		name, config, want string
+	}{
+		{"absolute path", `{"text_refs":{"exceptions":[{"path":"/tmp/foreign.md","kind":2,"contains":"marker","reason":"sample"}]}}`, "path must be relative"},
+		{"escaping path", `{"text_refs":{"exceptions":[{"path":"../foreign.md","kind":2,"contains":"marker","reason":"sample"}]}}`, "path must be relative"},
+		{"kind zero", `{"text_refs":{"exceptions":[{"path":"local.md","kind":0,"contains":"marker","reason":"sample"}]}}`, "needs kind 1–5"},
+		{"kind six", `{"text_refs":{"exceptions":[{"path":"local.md","kind":6,"contains":"marker","reason":"sample"}]}}`, "needs kind 1–5"},
+		{"empty contains", `{"text_refs":{"exceptions":[{"path":"local.md","kind":2,"contains":"","reason":"sample"}]}}`, "needs kind 1–5"},
+		{"duplicate exception", `{"text_refs":{"exceptions":[{"path":"local.md","kind":2,"contains":"marker","reason":"one"},{"path":"local.md","kind":2,"contains":"marker","reason":"two"}]}}`, "duplicate text_refs exception"},
+		{"relative external", `{"text_refs":{"external":["local.md"]}}`, "external path must be absolute"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			codex := filepath.Join(root, "codex")
+			out := filepath.Join(root, "project", "CLAUDE.md")
+			if err := importData(codex, out, "sample.md", []byte("# Sample\n- Plain rule.\n"), false); err != nil {
+				t.Fatal(err)
+			}
+			if err := Build(codex, false); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(codex, "tools.json"), []byte(tc.config))
+			warnings, err := CheckWithWarnings(codex, CheckOptions{OutputsUnder: filepath.Dir(out)})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("outputs-under should retain text_refs config error %q: warnings=%v err=%v", tc.want, warnings, err)
+			}
+		})
+	}
+}
+
+func TestCheckStagedUsesDiskExternalTextRefSettings(t *testing.T) {
+	repo, codex, git := stagedRepo(t)
+	tools := filepath.Join(codex, "tools.json")
+	mustWrite(t, tools, []byte(`{"text_refs":{"external":[]}}`))
+	if err := git("add", filepath.Base(codex)+"/tools.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := git("commit", "-q", "-m", "settings"); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, tools, []byte(`{"text_refs":{"external":["relative.md"]}}`))
+	warnings, err := checkInWithWarnings(t, repo, codex)
+	if err == nil || !strings.Contains(err.Error(), "external path must be absolute or start with ~/") {
+		t.Fatalf("staged check should keep reading external settings from disk: warnings=%v err=%v", warnings, err)
+	}
+}
+
 // withoutOrphanSkillFindings drops kind 5 findings for tests whose sample skill files are not about skill coverage.
 func withoutOrphanSkillFindings(findings []textRefFinding) []textRefFinding {
 	var kept []textRefFinding

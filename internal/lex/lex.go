@@ -4133,7 +4133,16 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 			problems = append(problems, err.Error())
 			continue
 		}
-		if !outputMatchesGenerated(data, body, entry.m.header, entry.path) {
+		staleWarnings, stale, staleErr := stalePurposeWarnings(codex, entry.path, entry.m, data, body, checker.purpose, os.ReadFile)
+		switch {
+		case errors.Is(staleErr, errPurposeHypothesisUnavailable):
+			// An unbuildable hypothetical output cannot explain the actual mismatch.
+		case staleErr != nil:
+			problems = append(problems, staleErr.Error())
+		default:
+			warnings = append(warnings, staleWarnings...)
+		}
+		if !stale && !outputMatchesGenerated(data, body, entry.m.header, entry.path) {
 			var copyOf *outputCopy
 			if tree != "" && out != entry.m.out {
 				copyOf = &outputCopy{}
@@ -4190,7 +4199,16 @@ func checkDisk(codex, decisionPath string) ([]string, error) {
 			problems = append(problems, err.Error())
 			continue
 		}
-		if !outputMatchesGenerated(data, body, m.header, path) {
+		staleWarnings, stale, staleErr := stalePurposeWarnings(codex, path, m, data, body, checker.purpose, os.ReadFile)
+		switch {
+		case errors.Is(staleErr, errPurposeHypothesisUnavailable):
+			// An unbuildable hypothetical output cannot explain the actual mismatch.
+		case staleErr != nil:
+			problems = append(problems, staleErr.Error())
+		default:
+			warnings = append(warnings, staleWarnings...)
+		}
+		if !stale && !outputMatchesGenerated(data, body, m.header, path) {
 			problem, _ := builtDiffers(codex, m, path, body, data, catalog, nil)
 			problems = append(problems, problem)
 		}
@@ -4200,9 +4218,11 @@ func checkDisk(codex, decisionPath string) ([]string, error) {
 		return nil, missingManifestErr
 	}
 	problems = append(problems, missingManifestProblems...)
-	if err := appendOrphanProblem(codex, referenced); err != nil {
+	orphanWarnings, err := appendOrphanProblem(codex, referenced)
+	if err != nil {
 		problems = append(problems, err.Error())
 	}
+	warnings = append(warnings, orphanWarnings...)
 	recordWarnings, err := diskRecordWarnings(codex, referenced, codeCache)
 	if err != nil {
 		problems = append(problems, err.Error())
@@ -4269,11 +4289,11 @@ func checkStaged(codex, decisionPath string, commit *stagedPaths) ([]string, err
 		warnings = append(warnings, w...)
 		problems = append(problems, p...)
 	}
-	orphans, recordWarnings, err := stagedOrphans(commit, codex, referenced, codeCache)
+	orphanWarnings, err := stagedOrphans(commit, codex, referenced, codeCache)
 	if err != nil {
 		return nil, err
 	}
-	return finishCheck(append(warnings, recordWarnings...), append(problems, orphans...))
+	return finishCheck(append(warnings, orphanWarnings...), problems)
 }
 
 // stagedManifestTouched determines whether a manifest is affected by staged content.
@@ -4351,14 +4371,28 @@ func checkStagedManifest(commit *stagedPaths, codex, path string, referenced map
 	if m.header {
 		body = generatedHeader(path, body)
 	}
+	outWarnings, outProblems, outErr := checkStagedManifestOutput(commit, codex, path, m, body, fragPaths, indexed, checker, catalog)
+	return append(warnings, outWarnings...), append(problems, outProblems...), outErr
+}
+
+func checkStagedManifestOutput(commit *stagedPaths, codex, path string, m manifest, body []byte, fragPaths []string, indexed map[string][]byte, checker *toolChecker, catalog *manifestCatalog) (warnings, problems []string, err error) {
 	staged, diskDiff, oerr := commit.output(m.out)
 	if oerr != nil {
-		return warnings, append(problems, commit.labelProblem(oerr.Error(), m.out)), nil
+		return nil, []string{commit.labelProblem(oerr.Error(), m.out)}, nil
 	}
 	if diskDiff {
 		problems = append(problems, commit.labelProblem(m.out+": index and disk differ — stage the whole file (git add) or restore it", m.out))
 	}
-	if !outputMatchesGenerated(staged, body, m.header, path) {
+	staleWarnings, stale, staleErr := stalePurposeWarnings(codex, path, m, staged, body, checker.purpose, commit.read)
+	switch {
+	case errors.Is(staleErr, errPurposeHypothesisUnavailable):
+		// An unbuildable hypothetical output cannot explain the actual mismatch.
+	case staleErr != nil:
+		problems = append(problems, staleErr.Error())
+	default:
+		warnings = append(warnings, staleWarnings...)
+	}
+	if !stale && !outputMatchesGenerated(staged, body, m.header, path) {
 		problems = append(problems, commit.stagedDiffers(codex, m, path, body, staged, catalog))
 		hints := unstagedFragmentHints(commit, fragPaths, indexed, m.out)
 		for i := range hints {
@@ -4430,14 +4464,14 @@ func unstagedFragmentHints(commit *stagedPaths, fragPaths []string, indexed map[
 	return hints
 }
 
-// stagedOrphans - фрагменты индекса без манифеста; ошибка коммита, только если её сделал этот коммит: фрагмент
+// stagedOrphans - фрагменты индекса без манифеста; предупреждение, если сироту добавил этот коммит: фрагмент
 // в коммите или его часть убрал манифест, изменённый или удалённый в коммите (сирота в HEAD чужие коммиты не блокирует).
-func stagedOrphans(commit *stagedPaths, codex string, referenced map[string]bool, codeCache codeTargetCache) ([]string, []string, error) {
+func stagedOrphans(commit *stagedPaths, codex string, referenced map[string]bool, codeCache codeTargetCache) ([]string, error) {
 	headParts, err := commit.headParts(filepath.Join(codex, "manifest"))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var problems, warnings []string
+	var warnings []string
 	for _, frag := range commit.indexedFragments(filepath.Join(codex, "frag")) {
 		if filepath.Ext(frag.abs) != ".md" {
 			continue
@@ -4445,17 +4479,17 @@ func stagedOrphans(commit *stagedPaths, codex string, referenced map[string]bool
 		if !referenced[frag.id] && (commit.has(frag.abs) || headParts[frag.id]) {
 			b, readErr := commit.read(frag.abs)
 			if readErr != nil {
-				return nil, nil, readErr
+				return nil, readErr
 			}
 			if fragmentIsRecord(b) {
 				warnings = append(warnings, codeLinkWarnings(frag.abs, b, codeCache)...)
 				warnings = append(warnings, overrideWarnings(codex, frag.id, b, commit.read)...)
 				continue
 			}
-			problems = append(problems, frag.abs+": fragment is not in any manifest")
+			warnings = append(warnings, frag.abs+": fragment is not in any manifest")
 		}
 	}
-	return problems, warnings, nil
+	return warnings, nil
 }
 
 // outputCopy is a worktree copy of a manifest output that check reads in place of the output; lex build writes only the output.
@@ -4639,7 +4673,7 @@ func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[
 			warnings = append(warnings, path+": draft: true")
 		}
 		if problem := conflictingRuleKindProblem(path, raw); problem != "" {
-			problems = append(problems, problem)
+			warnings = append(warnings, problem)
 		}
 		ruleWarnings, ruleErr := ruleFieldWarnings(codex, path, raw, filepath.Dir(m.out))
 		warnings = append(warnings, ruleWarnings...)
@@ -4672,6 +4706,49 @@ func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[
 	}
 	return body, problems, warnings
 }
+
+// stalePurposeWarnings recognizes only the exact output that this manifest
+// would generate with purpose printing enabled. The ordinary output is
+// compared first so literal purpose-like text in a fragment remains valid.
+func stalePurposeWarnings(codex, manifestPath string, m manifest, actual, plain []byte, enabled bool, read func(string) ([]byte, error)) ([]string, bool, error) {
+	if enabled && !m.purposeOff || outputMatchesGenerated(actual, plain, m.header, manifestPath) {
+		return nil, false, nil
+	}
+	var printed []byte
+	var owners []string
+	for _, id := range m.parts {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		raw, err := read(path)
+		if err != nil {
+			return nil, false, errors.Join(errPurposeHypothesisUnavailable, fmt.Errorf("read fragment %s: %w", path, err))
+		}
+		part, err := fragmentBody(raw)
+		if err != nil {
+			return nil, false, errors.Join(errPurposeHypothesisUnavailable, fmt.Errorf("parse fragment %s: %w", path, err))
+		}
+		rendered, _, err := renderPurpose(path, raw, part, true)
+		if err != nil {
+			return nil, false, errors.Join(errPurposeHypothesisUnavailable, fmt.Errorf("render fragment %s: %w", path, err))
+		}
+		if !bytes.Equal(part, rendered) {
+			owners = append(owners, id)
+		}
+		printed = append(printed, rendered...)
+	}
+	if m.header {
+		printed = generatedHeader(manifestPath, printed)
+	}
+	if !outputMatchesGenerated(actual, printed, m.header, manifestPath) {
+		return nil, false, nil
+	}
+	warnings := make([]string, 0, len(owners))
+	for _, id := range owners {
+		warnings = append(warnings, fmt.Sprintf("%s: purpose line remains after disabling printing; run lex build", id))
+	}
+	return warnings, true, nil
+}
+
+var errPurposeHypothesisUnavailable = errors.New("printed-purpose hypothesis unavailable")
 
 // stagedPaths - пути, входящие в коммит текущего репозитория (git diff --cached), от его корня.
 type stagedPaths struct {
@@ -5233,7 +5310,22 @@ func missingOnDiskManifestProblems(codex string, referenced map[string]bool) ([]
 	return problems, nil
 }
 
-func appendOrphanProblem(codex string, referenced map[string]bool) error {
+func appendOrphanProblem(codex string, referenced map[string]bool) ([]string, error) {
+	var warnings []string
+	err := walkFragmentFiles(codex, func(path, id string) error {
+		if !referenced[id] {
+			b, err := os.ReadFile(path)
+			if err == nil && fragmentIsRecord(b) {
+				return nil
+			}
+			warnings = append(warnings, fmt.Sprintf("%s: fragment is not in any manifest", path))
+		}
+		return nil
+	})
+	return warnings, err
+}
+
+func walkFragmentFiles(codex string, visit func(path, id string) error) error {
 	root := filepath.Join(codex, "frag")
 	return filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -5246,15 +5338,7 @@ func appendOrphanProblem(codex string, referenced map[string]bool) error {
 		if err != nil {
 			return err
 		}
-		id := strings.TrimSuffix(filepath.ToSlash(rel), ".md")
-		if !referenced[id] {
-			b, err := os.ReadFile(path)
-			if err == nil && fragmentIsRecord(b) {
-				return nil
-			}
-			return fmt.Errorf("%s: fragment is not in any manifest", path)
-		}
-		return nil
+		return visit(path, strings.TrimSuffix(filepath.ToSlash(rel), ".md"))
 	})
 }
 

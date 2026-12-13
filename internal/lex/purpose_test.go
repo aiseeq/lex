@@ -210,6 +210,27 @@ func TestPurposeManifestDisablesOneOutput(t *testing.T) {
 	}
 }
 
+func TestCheckWarnsAndPassesWhenPurposeLineRemainsAfterDisablingPrinting(t *testing.T) {
+	codex, _, mp, m := purposeFixture(t, "- sample item\n")
+	purposeFragment(t, codex, mp, m, 0, "a made-up goal")
+	purposeSet(t, codex, true)
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	purposeSet(t, codex, false)
+	warnings, err := CheckWithWarnings(codex, CheckOptions{})
+	if err != nil || countWarningsContaining(warnings, "purpose line remains after disabling printing") != 1 {
+		t.Fatalf("check warnings=%v error=%v; want visible warning and success", warnings, err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	warnings, err = CheckWithWarnings(codex, CheckOptions{})
+	if err != nil || countWarningsContaining(warnings, "purpose line remains after disabling printing") != 0 {
+		t.Fatalf("clean check warnings=%v error=%v", warnings, err)
+	}
+}
+
 func TestPurposeAbsorb(t *testing.T) {
 	c, out, mp, m := purposeFixture(t, "- one\n- two\n")
 	purposeFragment(t, c, mp, m, 0, "reason")

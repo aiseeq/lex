@@ -257,8 +257,8 @@ func (r *corpusReader) textRefSettings(codex string) (textRefSettings, error) {
 		if exception.Path == "" || filepath.IsAbs(exception.Path) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || clean != exception.Path {
 			return textRefSettings{}, fmt.Errorf("%s: text_refs exception path must be relative: %q", path, exception.Path)
 		}
-		if exception.Kind < 1 || exception.Kind > 5 || exception.Contains == "" || exception.Reason == "" {
-			return textRefSettings{}, fmt.Errorf("%s: text_refs exception needs kind 1–5, contains and reason: %s", path, exceptionKey(exception))
+		if exception.Kind < 1 || exception.Kind > 5 || exception.Contains == "" {
+			return textRefSettings{}, fmt.Errorf("%s: text_refs exception needs kind 1–5 and contains: %s", path, exceptionKey(exception))
 		}
 		key := exceptionKey(exception)
 		if seen[key] {
@@ -328,7 +328,11 @@ func applyTextRefExceptions(corpus textCorpus, findings []textRefFinding, except
 	var unused []string
 	for i, exception := range exceptions {
 		if !used[i] {
-			unused = append(unused, "unused text reference exception: "+exceptionKey(exception)+" — "+exception.Reason)
+			warning := "unused text reference exception: " + exceptionKey(exception)
+			if exception.Reason != "" {
+				warning += " — " + exception.Reason
+			}
+			unused = append(unused, warning)
 		}
 	}
 	return filtered, unused

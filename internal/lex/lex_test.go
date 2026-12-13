@@ -3006,8 +3006,16 @@ func TestCutoverCheckDetectsOrphanAndDraft(t *testing.T) {
 		t.Fatalf("ordinary body text triggered draft warning: %v", warnings)
 	}
 	mustWrite(t, filepath.Join(codex, "frag", "orphan.md"), []byte("orphan"))
-	if _, err := CheckWithWarnings(codex, CheckOptions{}); err == nil || !strings.Contains(err.Error(), "not in any manifest") {
-		t.Fatalf("expected orphan diagnostic, got %v", err)
+	warnings, err = CheckWithWarnings(codex, CheckOptions{})
+	if err != nil || countWarningsContaining(warnings, "orphan.md: fragment is not in any manifest") != 1 {
+		t.Fatalf("orphan must warn and pass, warnings=%v error=%v", warnings, err)
+	}
+	if err := os.Remove(filepath.Join(codex, "frag", "orphan.md")); err != nil {
+		t.Fatal(err)
+	}
+	warnings, err = CheckWithWarnings(codex, CheckOptions{})
+	if err != nil || countWarningsContaining(warnings, "fragment is not in any manifest") != 0 {
+		t.Fatalf("clean codex must not warn, warnings=%v error=%v", warnings, err)
 	}
 }
 
@@ -3859,6 +3867,18 @@ func TestCheckOutputsUnderEmptyScopeSkipsInvalidToolsConfig(t *testing.T) {
 	}
 }
 
+func TestCheckOutputsUnderEmptyScopeSkipsTextRefReasonWarning(t *testing.T) {
+	codex := t.TempDir()
+	if err := os.Mkdir(filepath.Join(codex, "manifest"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(codex, "tools.json"), []byte(`{"text_refs":{"exceptions":[{"path":"unused.md","kind":2,"contains":"invented marker"}]}}`))
+	warnings, err := CheckWithWarnings(codex, CheckOptions{OutputsUnder: t.TempDir()})
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("empty scope should not report text_refs settings: warnings=%v err=%v", warnings, err)
+	}
+}
+
 func TestCheckOutputsUnderRejectsStaged(t *testing.T) {
 	codex := t.TempDir()
 	if err := os.Mkdir(filepath.Join(codex, "manifest"), 0755); err != nil {
@@ -4334,6 +4354,11 @@ func stagedRepo(t *testing.T) (repo, codex string, git func(...string) error) {
 }
 
 func checkIn(t *testing.T, dir, codex string) error {
+	_, err := checkInWithWarnings(t, dir, codex)
+	return err
+}
+
+func checkInWithWarnings(t *testing.T, dir, codex string) ([]string, error) {
 	t.Helper()
 	old, err := os.Getwd()
 	if err != nil {
@@ -4343,8 +4368,8 @@ func checkIn(t *testing.T, dir, codex string) error {
 		t.Fatal(err)
 	}
 	defer os.Chdir(old)
-	_, err = CheckWithWarnings(codex, CheckOptions{Staged: true})
-	return err
+	warnings, err := CheckWithWarnings(codex, CheckOptions{Staged: true})
+	return warnings, err
 }
 
 func fragmentOf(t *testing.T, codex, out string) string {
@@ -4435,9 +4460,9 @@ func TestStagedIgnoresOtherSessionCodexWork(t *testing.T) {
 	if err := git("add", filepath.Join(codex, "frag", "zz", "orphan.md")); err != nil {
 		t.Fatal(err)
 	}
-	err := checkIn(t, repo, codex)
-	if err == nil || !strings.Contains(err.Error(), "orphan.md: fragment is not in any manifest") {
-		t.Fatalf("staged orphan fragment must be rejected, got %v", err)
+	warnings, err := checkInWithWarnings(t, repo, codex)
+	if err != nil || countWarningsContaining(warnings, "orphan.md: fragment is not in any manifest") != 1 {
+		t.Fatalf("staged orphan must warn and pass, warnings=%v error=%v", warnings, err)
 	}
 }
 
@@ -4781,9 +4806,9 @@ func TestStagedManifestRemovedWholeWithHandEditRejected(t *testing.T) {
 	if err := git("add", "a.md"); err != nil {
 		t.Fatal(err)
 	}
-	err := checkIn(t, repo, codex)
-	if err == nil || !strings.Contains(err.Error(), "fragment is not in any manifest") {
-		t.Fatalf("fragments left in the index after their manifest is removed are orphans, got %v", err)
+	warnings, err := checkInWithWarnings(t, repo, codex)
+	if err != nil || countWarningsContaining(warnings, "fragment is not in any manifest") == 0 {
+		t.Fatalf("fragments left after manifest removal must warn and pass, warnings=%v error=%v", warnings, err)
 	}
 }
 
@@ -4816,9 +4841,9 @@ func TestStagedPartDroppedFromManifestIsOrphan(t *testing.T) {
 	if err = git("add", m, "a.md"); err != nil {
 		t.Fatal(err)
 	}
-	err = checkIn(t, repo, codex)
-	if err == nil || !strings.Contains(err.Error(), frags[1]+": fragment is not in any manifest") {
-		t.Fatalf("a part dropped from the manifest leaves an orphan fragment, got %v", err)
+	warnings, err := checkInWithWarnings(t, repo, codex)
+	if err != nil || countWarningsContaining(warnings, frags[1]+": fragment is not in any manifest") != 1 {
+		t.Fatalf("a part dropped from the manifest must warn and pass: warnings=%v error=%v", warnings, err)
 	}
 }
 
