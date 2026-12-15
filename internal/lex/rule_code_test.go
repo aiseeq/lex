@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -134,12 +135,12 @@ func TestCodeConfirmRefusesReorderedFragmentWithoutChanges(t *testing.T) {
 	}
 	raw = bytes.Join(lines, nil)
 	mustWrite(t, frag, raw)
-	before := treeBytes(t, filepath.Dir(codex))
+	before := writerFileHashes(t, filepath.Dir(codex))
 	err = ConfirmCodeLinks(codex, frag)
 	if err == nil || !strings.Contains(err.Error(), "keys out of order") {
 		t.Fatal("code-confirm accepted a reordered fragment")
 	}
-	if after := treeBytes(t, filepath.Dir(codex)); !bytes.Equal(before, after) {
+	if after := writerFileHashes(t, filepath.Dir(codex)); !reflect.DeepEqual(before, after) {
 		t.Fatal("code-confirm changed files after refusing reordered fragment")
 	}
 }

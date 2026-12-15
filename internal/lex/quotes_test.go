@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -80,12 +81,12 @@ func TestQuotesToBasisRefusesReorderedFragmentWithoutChanges(t *testing.T) {
 	lines := bytes.SplitAfter(raw, []byte("\n"))
 	reordered := bytes.Join(append([][]byte{lines[0], lines[1], lines[3], lines[2], lines[4]}, lines[5:]...), nil)
 	mustWrite(t, fragments[0], reordered)
-	before := treeBytes(t, root)
+	before := writerFileHashes(t, root)
 	err = QuotesToBasis(codex, QuotesToBasisOptions{Apply: true, Report: filepath.Join(root, "report.json")})
 	if err == nil || !strings.Contains(err.Error(), "keys out of order") {
 		t.Fatal("quotes-to-basis accepted a reordered fragment")
 	}
-	if after := treeBytes(t, root); !bytes.Equal(before, after) {
+	if after := writerFileHashes(t, root); !reflect.DeepEqual(before, after) {
 		t.Fatal("quotes-to-basis changed files after refusing reordered fragment")
 	}
 }

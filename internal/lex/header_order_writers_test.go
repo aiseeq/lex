@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -36,13 +37,13 @@ func TestWritersRefuseReorderedFragmentWithoutChangingFiles(t *testing.T) {
 		m := mustReadManifest(t, manifestOf(t, codex, "out.md"))
 		frag := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
 		reorderRequiredHeaderForTest(t, frag)
-		before := treeBytes(t, root)
+		before := writerFileHashes(t, root)
 		err := Absorb(codex, output, AbsorbOptions{})
 		if err == nil || !strings.Contains(err.Error(), "keys out of order") {
 			raw, readErr := os.ReadFile(frag)
 			t.Fatalf("absorb accepted reordered fragment: err=%v parts=%v frag=%q readErr=%v", err, m.parts, raw, readErr)
 		}
-		if !bytes.Equal(before, treeBytes(t, root)) {
+		if !reflect.DeepEqual(before, writerFileHashes(t, root)) {
 			t.Fatal("absorb changed files after refusing reordered fragment")
 		}
 	})
@@ -52,12 +53,12 @@ func TestWritersRefuseReorderedFragmentWithoutChangingFiles(t *testing.T) {
 		root := filepath.Dir(codex)
 		frag := filepath.Join(codex, "frag", "a", "one.md")
 		reorderRequiredHeaderForTest(t, frag)
-		before := treeBytes(t, root)
+		before := writerFileHashes(t, root)
 		_, err := Sub(codex, outputs["a.md"], []SubEdit{one("body text", "changed")})
 		if err == nil || !strings.Contains(err.Error(), "keys out of order") {
 			t.Fatal("sub accepted reordered fragment")
 		}
-		if !bytes.Equal(before, treeBytes(t, root)) {
+		if !reflect.DeepEqual(before, writerFileHashes(t, root)) {
 			t.Fatal("sub changed files after refusing reordered fragment")
 		}
 	})
@@ -74,13 +75,13 @@ func TestWritersRefuseReorderedFragmentWithoutChangingFiles(t *testing.T) {
 		m := mustReadManifest(t, manifestOf(t, codex, "out.md"))
 		frag := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
 		reorderRequiredHeaderForTest(t, frag)
-		before := treeBytes(t, root)
+		before := writerFileHashes(t, root)
 		err := ImportWithOptions(codex, output, ImportOptions{Refresh: true, Home: root})
 		if err == nil || !strings.Contains(err.Error(), "keys out of order") {
 			raw, readErr := os.ReadFile(frag)
 			t.Fatalf("import --refresh accepted reordered fragment: err=%v parts=%v frag=%q readErr=%v", err, m.parts, raw, readErr)
 		}
-		if !bytes.Equal(before, treeBytes(t, root)) {
+		if !reflect.DeepEqual(before, writerFileHashes(t, root)) {
 			t.Fatal("import --refresh changed files after refusing reordered fragment")
 		}
 	})
@@ -91,12 +92,12 @@ func TestWritersRefuseReorderedFragmentWithoutChangingFiles(t *testing.T) {
 		addOverride(t, codex, amendment, "rules.md/fragment-1", true)
 		frag := overridePath(codex, amendment)
 		reorderRequiredHeaderForTest(t, frag)
-		before := treeBytes(t, root)
+		before := writerFileHashes(t, root)
 		err := ConfirmOverrides(codex, amendment)
 		if err == nil || !strings.Contains(err.Error(), "keys out of order") {
 			t.Fatal("override accepted reordered fragment")
 		}
-		if !bytes.Equal(before, treeBytes(t, root)) {
+		if !reflect.DeepEqual(before, writerFileHashes(t, root)) {
 			t.Fatal("override changed files after refusing reordered fragment")
 		}
 	})

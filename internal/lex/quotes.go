@@ -86,6 +86,15 @@ func QuotesToBasis(codex string, options QuotesToBasisOptions) error {
 			}
 		}
 	}
+	if options.Apply {
+		for _, entry := range selected {
+			if entry.output {
+				if err := validateFragmentHeaders(codex, entry.m.parts); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	report := quotesReport{}
 	seen := map[string]bool{}
 	var applyErrors []error

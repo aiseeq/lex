@@ -554,6 +554,11 @@ func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data 
 	if err := validateImportedFragmentTargets(codex, topic, units, preservedHeaders, nil); err != nil {
 		return preparedManifestImport{}, false, err
 	}
+	if len(preservedHeaders) > 0 {
+		if err := rewriteOverridesAfterRefresh(codex, topic, units, preservedHeaders, true); err != nil {
+			return preparedManifestImport{}, false, err
+		}
+	}
 	if err := removeRefreshPrivateFragments(codex, old, catalog); err != nil {
 		return preparedManifestImport{}, false, err
 	}
@@ -740,7 +745,7 @@ func finishImport(codex, manifestPath string, m manifest, links []outputLink, to
 		return err
 	}
 	if len(preservedHeaders) > 0 {
-		return rewriteOverridesAfterRefresh(codex, topic, units, preservedHeaders)
+		return rewriteOverridesAfterRefresh(codex, topic, units, preservedHeaders, false)
 	}
 	return nil
 }
@@ -2497,6 +2502,15 @@ func planAbsorbManifest(codex, selected string, m manifest, bounds [][2]int, edi
 }
 
 func verifyAbsorbPlan(codex string, plan absorbPlan, actual []byte, draftDir, key, output string, fileBytes []byte) error {
+	for _, fragments := range plan.fragments {
+		for _, fragment := range fragments {
+			if _, err := os.Lstat(fragment.path); err == nil {
+				return fmt.Errorf("%s: new fragment path already exists", fragment.path)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%s: inspect new fragment: %w", fragment.path, err)
+			}
+		}
+	}
 	overrides := make(map[string][]byte, len(plan.edits)+len(plan.fragments))
 	for _, edit := range plan.edits {
 		overrides[edit.path] = edit.updated
@@ -3039,6 +3053,9 @@ func planInsertedFragments(codex, selected string, parts []string, additions map
 				if label == "" {
 					label = "fragment"
 				}
+				if err := validateOccupiedInsertCandidates(codex, selected, label, counts[label], occupied); err != nil {
+					return nil, err
+				}
 				id := nextInsertedFragmentID(selected, label, counts, occupied)
 				path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 				raw := append([]byte("---\nid: "+id+"\nцель: \nоснование: \nснять_когда: \n---\n"), unit...)
@@ -3095,7 +3112,7 @@ func occupiedFragmentIDs(codex string, catalog *manifestCatalog) (map[string]boo
 			}
 		}
 	}
-	fragRoot := filepath.Join(codex, "frag")
+	fragRoot := resolvePath(filepath.Join(codex, "frag"))
 	err := filepath.WalkDir(fragRoot, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -3114,6 +3131,27 @@ func occupiedFragmentIDs(codex string, catalog *manifestCatalog) (map[string]boo
 		return nil, fmt.Errorf("%s: list fragments: %w", fragRoot, err)
 	}
 	return occupied, nil
+}
+
+// Existing candidates are skipped, but their headers must be valid before planning a write.
+func validateOccupiedInsertCandidates(codex, selected, label string, count int, occupied map[string]bool) error {
+	for n := count + 1; ; n++ {
+		id := fmt.Sprintf("%s/%s-%d", manifestKey(selected), label, n)
+		if !occupied[id] {
+			return nil
+		}
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s: read fragment: %w", path, err)
+		}
+		if _, err := fragmentBody(raw); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
 }
 
 func nextInsertedFragmentID(selected, label string, counts map[string]int, occupied map[string]bool) string {

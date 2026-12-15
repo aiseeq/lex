@@ -212,7 +212,7 @@ func CountOverrides(codex string) ([]string, error) {
 	return result, nil
 }
 
-func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []preservedFragmentHeader) error {
+func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []preservedFragmentHeader, preflight bool) error {
 	ids, matched, _ := matchImportedHeaders(topic, units, old)
 	renames := map[string]string{}
 	occupants := map[string]int{}
@@ -222,7 +222,7 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 			renames[old[matched[i]].id] = id
 		}
 	}
-	root := filepath.Join(codex, "frag")
+	root := resolvePath(filepath.Join(codex, "frag"))
 	return filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -235,24 +235,13 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 			return err
 		}
 		links := overrideLinks(raw)
-		changed := false
-		for i := range links {
-			if links[i].broken {
-				continue
-			}
-			if id, ok := renames[links[i].target]; ok {
-				if id != links[i].target {
-					links[i].target = id
-					changed = true
-				}
-				continue
-			}
-			if idx, ok := occupants[links[i].target]; ok && idx >= 0 && old[idx].id != links[i].target {
-				links[i].broken = true
-				changed = true
-			}
+		if !remapRefreshOverrideLinks(links, renames, occupants, old) {
+			return nil
 		}
-		if !changed {
+		if _, err := fragmentBody(raw); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if preflight {
 			return nil
 		}
 		rel, err := filepath.Rel(root, path)
@@ -269,4 +258,25 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 		fmt.Fprintf(os.Stderr, "refresh: %s: переопределяет обновлено или оборвано\n", strings.TrimSuffix(filepath.ToSlash(rel), ".md"))
 		return nil
 	})
+}
+
+func remapRefreshOverrideLinks(links []overrideLink, renames map[string]string, occupants map[string]int, old []preservedFragmentHeader) bool {
+	changed := false
+	for i := range links {
+		if links[i].broken {
+			continue
+		}
+		if id, ok := renames[links[i].target]; ok {
+			if id != links[i].target {
+				links[i].target = id
+				changed = true
+			}
+			continue
+		}
+		if idx, ok := occupants[links[i].target]; ok && idx >= 0 && old[idx].id != links[i].target {
+			links[i].broken = true
+			changed = true
+		}
+	}
+	return changed
 }
