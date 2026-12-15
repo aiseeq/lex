@@ -19,6 +19,7 @@ tasks:
       - go build -o bin/ ./cmd/...
   install:
     desc: поставить lex из bin/ в bin_dir (~/bin), только закоммиченное
+    heavy: true # graft 15.12: install тяжёлый по истории (p90 1h11m за 5 прогонов)
     deps: [build]
     run:
       - {install: bin/*}
