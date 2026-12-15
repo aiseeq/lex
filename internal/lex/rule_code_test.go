@@ -50,6 +50,100 @@ func TestRuleCodeSilent(t *testing.T) {
 	}
 }
 
+func TestHeaderFindingsIncludeDiskAndStagedOrphans(t *testing.T) {
+	repo, codex, git := stagedRepo(t)
+	fragment := func(name, marker string) string {
+		path := filepath.Join(codex, "frag", name+".md")
+		mustWrite(t, path, []byte("---\nid: "+name+"\nоснование: ---\nцель: проверить сборку\nснять_когда: условие\nвид: прочее\n"+marker+"---\nbody\n"))
+		return path
+	}
+	record := fragment("record", "запись: true\n")
+	orphan := fragment("orphan", "")
+	for _, path := range []string{record, orphan} {
+		warnings, err := CheckWithWarnings(codex, CheckOptions{})
+		if err != nil || !hasHeaderFindingLine(warnings, path, "out of order") || !hasHeaderFindingLine(warnings, path, "invalid вид") {
+			t.Fatalf("disk warnings for %s = %v, err = %v", path, warnings, err)
+		}
+		rel, err := filepath.Rel(repo, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := git("add", rel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warnings, err := checkInWithWarnings(t, repo, codex)
+	if err != nil {
+		t.Fatalf("staged check rejected header findings: %v", err)
+	}
+	for _, path := range []string{record, orphan} {
+		if !hasHeaderFindingLine(warnings, path, "out of order") || !hasHeaderFindingLine(warnings, path, "invalid вид") {
+			t.Fatalf("staged warnings for %s = %v, err = %v", path, warnings, err)
+		}
+	}
+}
+
+func hasHeaderFindingLine(warnings []string, path, finding string) bool {
+	for _, warning := range warnings {
+		if strings.Contains(warning, path) && strings.Contains(warning, finding) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestIndentedRecordMarkerKeepsPreviousClassification(t *testing.T) {
+	codex := filepath.Join(t.TempDir(), "codex")
+	out := filepath.Join(t.TempDir(), "out.md")
+	if err := importData(codex, out, "out.md", []byte("body\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	m := mustReadManifest(t, manifestOf(t, codex, "out.md"))
+	path := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte("---\nbody"), []byte("  запись: true\n---\nbody"), 1)
+	mustWrite(t, path, raw)
+	if fragmentIsRecord(raw) {
+		t.Fatal("indented запись marker became a record")
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatalf("Build rejected an indented запись field: %v", err)
+	}
+	if _, err := CheckWithWarnings(codex, CheckOptions{}); err != nil {
+		t.Fatalf("Check rejected an indented запись field: %v", err)
+	}
+}
+
+func TestCodeConfirmRefusesReorderedFragmentWithoutChanges(t *testing.T) {
+	codex, _, frag, card := ruleCodeFixture(t)
+	raw, err := os.ReadFile(frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte("---\nfirst rule"), []byte("вид: draft: true\nкод: "+card+"\ndraft: true\n---\nfirst rule"), 1)
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	// Move основание ahead of цель so code confirmation exercises normalized input.
+	for i, line := range lines {
+		if bytes.HasPrefix(line, []byte("цель:")) && i+1 < len(lines) {
+			lines[i], lines[i+1] = lines[i+1], lines[i]
+			break
+		}
+	}
+	raw = bytes.Join(lines, nil)
+	mustWrite(t, frag, raw)
+	before := treeBytes(t, filepath.Dir(codex))
+	err = ConfirmCodeLinks(codex, frag)
+	if err == nil || !strings.Contains(err.Error(), "keys out of order") {
+		t.Fatal("code-confirm accepted a reordered fragment")
+	}
+	if after := treeBytes(t, filepath.Dir(codex)); !bytes.Equal(before, after) {
+		t.Fatal("code-confirm changed files after refusing reordered fragment")
+	}
+}
+
 func TestRuleCodeTargetChanged(t *testing.T) {
 	for _, kind := range []string{"card", "test"} {
 		for _, removal := range []bool{false, true} {

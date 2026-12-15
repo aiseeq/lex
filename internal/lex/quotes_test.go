@@ -66,6 +66,30 @@ func TestQuotesToBasis(t *testing.T) {
 	}
 }
 
+func TestQuotesToBasisRefusesReorderedFragmentWithoutChanges(t *testing.T) {
+	quote := `(пользователь 03.02: «Укажи номер страницы»)`
+	root, codex, _ := quoteFixture(t, "Правило "+quote+".\n")
+	fragments, err := filepath.Glob(filepath.Join(codex, "frag", "*", "*.md"))
+	if err != nil || len(fragments) != 1 {
+		t.Fatalf("fragments = %v, %v", fragments, err)
+	}
+	raw, err := os.ReadFile(fragments[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	reordered := bytes.Join(append([][]byte{lines[0], lines[1], lines[3], lines[2], lines[4]}, lines[5:]...), nil)
+	mustWrite(t, fragments[0], reordered)
+	before := treeBytes(t, root)
+	err = QuotesToBasis(codex, QuotesToBasisOptions{Apply: true, Report: filepath.Join(root, "report.json")})
+	if err == nil || !strings.Contains(err.Error(), "keys out of order") {
+		t.Fatal("quotes-to-basis accepted a reordered fragment")
+	}
+	if after := treeBytes(t, root); !bytes.Equal(before, after) {
+		t.Fatal("quotes-to-basis changed files after refusing reordered fragment")
+	}
+}
+
 func TestQuotesToBasisLeavesNewFormsInText(t *testing.T) {
 	root, codex, output := quoteFixture(t, "Правило (пользователь 25.04 у теплицы «грядка за навесом»: «цитата»).\n")
 	reportPath := filepath.Join(root, "apply.json")

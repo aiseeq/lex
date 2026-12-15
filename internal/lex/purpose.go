@@ -109,6 +109,7 @@ func stagedHasPurpose(commit *stagedPaths, codex string, m manifest) (bool, erro
 		if err != nil {
 			return false, err
 		}
+		raw, _, _ = normalizeFragment(raw)
 		part, err := fragmentBody(raw)
 		if err != nil {
 			return false, fmt.Errorf("%s: %w", path, err)

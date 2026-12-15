@@ -188,7 +188,8 @@ func (c *toolChecker) checkDiskFragmentsWithWarnings(codex string, references ma
 			id := strings.TrimSuffix(filepath.ToSlash(rel), ".md")
 			c.purpose = purpose && references[id]
 		}
-		w, p := c.checkWithWarnings(path, raw)
+		checkRaw, _, _ := normalizeFragment(raw)
+		w, p := c.checkWithWarnings(path, checkRaw)
 		warnings = append(warnings, w...)
 		problems = append(problems, p...)
 		c.purpose = purpose

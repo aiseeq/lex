@@ -104,6 +104,9 @@ func fragmentHeaderValues(raw []byte) map[string][]string {
 	for line := range strings.SplitSeq(string(fragmentHeader(raw)), "\n") {
 		key, value, ok := strings.Cut(line, ":")
 		if ok {
+			if kind, isKind := fragmentKindField(line); isKind && key == "вид" {
+				key, value = "вид", kind
+			}
 			values[key] = append(values[key], strings.TrimSpace(value))
 		}
 	}
@@ -229,6 +232,7 @@ func diskRecordWarnings(codex string, referenced map[string]bool, cache codeTarg
 		if err != nil {
 			return err
 		}
+		b, _, _ = normalizeFragment(b)
 		if fragmentIsRecord(b) {
 			warnings = append(warnings, codeLinkWarnings(path, b, cache)...)
 			warnings = append(warnings, overrideWarnings(codex, id, b, os.ReadFile)...)

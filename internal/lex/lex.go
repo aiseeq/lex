@@ -449,6 +449,13 @@ func importData(codex, abs, rel string, data []byte, refresh bool) error {
 	return importDataWithLinks(codex, abs, rel, data, refresh, nil)
 }
 
+type preparedManifestImport struct {
+	old              manifest
+	preservedHeaders []preservedFragmentHeader
+	units            [][]byte
+	sourceData       []byte
+}
+
 func importDataWithLinks(codex, abs, rel string, data []byte, refresh bool, links []outputLink) error {
 	diskHash := sha(data)
 	key := codexKey(filepath.ToSlash(rel))
@@ -458,61 +465,20 @@ func importDataWithLinks(codex, abs, rel string, data []byte, refresh bool, link
 	var preservedHeaders []preservedFragmentHeader
 	var units [][]byte
 	var sourceData []byte
-	var assessment refreshAssessment
-	var catalog *manifestCatalog
 	primaryImport := false
 	old, err := readManifest(manifestPath)
 	if err == nil {
-		if old.out != abs {
-			return fmt.Errorf("%s: manifest key already points to %s", manifestPath, old.out)
-		}
-		if refresh {
-			var catalogErr error
-			catalog, catalogErr = listManifestCatalog(codex)
-			if catalogErr != nil {
-				return catalogErr
-			}
-			assessment, err = assessRefresh(codex, topic, manifestPath, old, data, catalog)
-			if err != nil {
-				return err
-			}
-			data = assessment.sourceData
-		}
-		mergedLinks := uniqueLinks(append(old.links, links...))
-		unchanged := assessment.noChange
-		if !refresh {
-			unchanged = old.hash == sha(data)
-		}
-		if unchanged {
-			if equalLinks(old.links, mergedLinks) {
-				return nil
-			}
-			old.links = mergedLinks
-			return writeManifest(manifestPath, old, mergedLinks)
-		}
-		if !refresh {
-			return fmt.Errorf("%s: source changed; re-import with --refresh", abs)
-		}
-		preservedHeaders, err = readFragmentHeaders(codex, old.parts)
+		prepared, done, err := prepareExistingManifestImport(codex, abs, topic, manifestPath, data, refresh, old, links)
 		if err != nil {
 			return err
 		}
-		sourceData = append([]byte(nil), data...)
-		if assessment.purposeEnabled {
-			units, err = refreshPurposeUnits(data, preservedHeaders)
-			if err != nil {
-				return err
-			}
-		} else {
-			units = split(assessment.cleanData)
+		if done {
+			return nil
 		}
-		units, err = protectRefreshShared(codex, topic, old, units, preservedHeaders, catalog)
-		if err != nil {
-			return err
-		}
-		if err := removeRefreshPrivateFragments(codex, old, catalog); err != nil {
-			return err
-		}
+		old = prepared.old
+		preservedHeaders = prepared.preservedHeaders
+		units = prepared.units
+		sourceData = prepared.sourceData
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: %w", manifestPath, err)
 	} else {
@@ -535,6 +501,63 @@ func importDataWithLinks(codex, abs, rel string, data []byte, refresh bool, link
 	allLinks := uniqueLinks(append(old.links, links...))
 	m.links = allLinks
 	return finishImportWithOrphanCleanup(codex, manifestPath, m, allLinks, topic, units, preservedHeaders, primaryImport, orphanCandidates)
+}
+
+func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data []byte, refresh bool, old manifest, links []outputLink) (preparedManifestImport, bool, error) {
+	if old.out != abs {
+		return preparedManifestImport{}, false, fmt.Errorf("%s: manifest key already points to %s", manifestPath, old.out)
+	}
+	var catalog *manifestCatalog
+	var assessment refreshAssessment
+	var err error
+	if refresh {
+		catalog, err = listRefreshManifestCatalog(codex, old.parts)
+		if err != nil {
+			return preparedManifestImport{}, false, err
+		}
+		assessment, err = assessRefresh(codex, topic, manifestPath, old, data, catalog)
+		if err != nil {
+			return preparedManifestImport{}, false, err
+		}
+		data = assessment.sourceData
+	}
+	mergedLinks := uniqueLinks(append(old.links, links...))
+	unchanged := refresh && assessment.noChange || !refresh && old.hash == sha(data)
+	if unchanged {
+		if equalLinks(old.links, mergedLinks) {
+			return preparedManifestImport{}, true, nil
+		}
+		old.links = mergedLinks
+		return preparedManifestImport{}, true, writeManifest(manifestPath, old, mergedLinks)
+	}
+	if !refresh {
+		return preparedManifestImport{}, false, fmt.Errorf("%s: source changed; re-import with --refresh", abs)
+	}
+	preservedHeaders, err := readFragmentHeaders(codex, old.parts)
+	if err != nil {
+		return preparedManifestImport{}, false, err
+	}
+	units := [][]byte(nil)
+	sourceData := append([]byte(nil), data...)
+	if assessment.purposeEnabled {
+		units, err = refreshPurposeUnits(data, preservedHeaders)
+		if err != nil {
+			return preparedManifestImport{}, false, err
+		}
+	} else {
+		units = split(assessment.cleanData)
+	}
+	units, err = protectRefreshShared(codex, topic, old, units, preservedHeaders, catalog)
+	if err != nil {
+		return preparedManifestImport{}, false, err
+	}
+	if err := validateImportedFragmentTargets(codex, topic, units, preservedHeaders, nil); err != nil {
+		return preparedManifestImport{}, false, err
+	}
+	if err := removeRefreshPrivateFragments(codex, old, catalog); err != nil {
+		return preparedManifestImport{}, false, err
+	}
+	return preparedManifestImport{old: old, preservedHeaders: preservedHeaders, units: units, sourceData: sourceData}, false, nil
 }
 
 func primaryImportOccupiedFragmentIDs(codex string) (map[string]bool, error) {
@@ -614,6 +637,9 @@ func topicFragmentIDs(codex, topic string) ([]string, error) {
 		if err != nil {
 			return fmt.Errorf("%s: read topic fragment: %w", path, err)
 		}
+		if _, err := fragmentBody(raw); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
 		if fragmentIsRecord(raw) {
 			return nil
 		}
@@ -629,6 +655,27 @@ func topicFragmentIDs(codex, topic string) ([]string, error) {
 	}
 	sort.Strings(ids)
 	return ids, nil
+}
+
+func validateImportedFragmentTargets(codex, topic string, units [][]byte, headers []preservedFragmentHeader, occupied map[string]bool) error {
+	ids, _, _ := matchImportedHeadersWithOccupied(topic, units, headers, occupied)
+	for _, id := range ids {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s: read fragment candidate: %w", path, err)
+		}
+		if _, err := fragmentBody(raw); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if fragmentIsRecord(raw) {
+			return fmt.Errorf("%s: imported fragment would overwrite a record", path)
+		}
+	}
+	return nil
 }
 
 func primaryImportOrphanCandidates(codex, topic string, primaryImport bool) ([]string, error) {
@@ -1016,7 +1063,7 @@ func BuildCheckOptions(codex string, options BuildCheckOptionsValue) error {
 	}
 	for i, path := range paths {
 		m := manifests[i]
-		want, err := manifestBody(codex, m)
+		want, err := buildManifestBody(codex, m)
 		if err != nil {
 			return err
 		}
@@ -1299,7 +1346,7 @@ func buildManifest(codex, path string, options BuildOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := manifestBody(codex, m)
+	out, err := buildManifestBody(codex, m)
 	if err != nil {
 		return "", err
 	}
@@ -1477,6 +1524,14 @@ func manifestBody(codex string, m manifest) ([]byte, error) {
 }
 
 func manifestBodyWithRead(codex string, m manifest, read func(string) ([]byte, error)) ([]byte, error) {
+	return manifestBodyWithReadMode(codex, m, read, false)
+}
+
+func buildManifestBody(codex string, m manifest) ([]byte, error) {
+	return manifestBodyWithReadMode(codex, m, os.ReadFile, true)
+}
+
+func manifestBodyWithReadMode(codex string, m manifest, read func(string) ([]byte, error), tolerateHeaderFindings bool) ([]byte, error) {
 	enabled, err := readPurposeSetting(codex, read)
 	if err != nil {
 		return nil, err
@@ -1488,6 +1543,9 @@ func manifestBodyWithRead(codex string, m manifest, read func(string) ([]byte, e
 		raw, e := read(p)
 		if e != nil {
 			return nil, fmt.Errorf("%s: %w", p, e)
+		}
+		if tolerateHeaderFindings {
+			raw, _, _ = normalizeFragment(raw)
 		}
 		if fragmentIsRecord(raw) {
 			return nil, fmt.Errorf("%s: record must not be in a manifest", p)
@@ -1812,6 +1870,9 @@ func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions) error {
 	if err != nil {
 		return err
 	}
+	if err := validateFragmentHeaders(codex, m.parts); err != nil {
+		return err
+	}
 	if err := rejectTextAboveHeader(file, selected, m, actual); err != nil {
 		return err
 	}
@@ -1859,6 +1920,27 @@ func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions) error {
 		}
 	}
 	return warnAfterAbsorb(absorbEditedFragment(codex, selected, m, built, actual, fileBytes, options, purpose, catalog), target, warnSnapshot)
+}
+
+func validateFragmentHeaders(codex string, parts []string) error {
+	for _, part := range parts {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(part)+".md")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("%s: read fragment: %w", path, err)
+		}
+		if _, err := fragmentBody(raw); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func listRefreshManifestCatalog(codex string, parts []string) (*manifestCatalog, error) {
+	if err := validateFragmentHeaders(codex, parts); err != nil {
+		return nil, err
+	}
+	return listManifestCatalog(codex)
 }
 
 func absorbBuiltBody(codex, target, selected string, m manifest, actual []byte, options AbsorbOptions, catalog *manifestCatalog) ([]byte, error) {
@@ -4112,7 +4194,8 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 		read := func(path string) ([]byte, error) {
 			b, err := os.ReadFile(path)
 			if err == nil {
-				w, p := checker.checkWithWarnings(path, b)
+				checkRaw, _, _ := normalizeFragment(b)
+				w, p := checker.checkWithWarnings(path, checkRaw)
 				warnings = append(warnings, w...)
 				problems = append(problems, p...)
 			}
@@ -4350,7 +4433,8 @@ func checkStagedManifest(commit *stagedPaths, codex, path string, referenced map
 			if commit.rel(f) != "" {
 				indexed[f] = b
 			}
-			w, p := checker.checkWithWarnings(f, b)
+			checkRaw, _, _ := normalizeFragment(b)
+			w, p := checker.checkWithWarnings(f, checkRaw)
 			warnings = append(warnings, w...)
 			problems = append(problems, p...)
 		}
@@ -4481,6 +4565,8 @@ func stagedOrphans(commit *stagedPaths, codex string, referenced map[string]bool
 			if readErr != nil {
 				return nil, readErr
 			}
+			warnings = append(warnings, fragmentHeaderWarnings(frag.abs, b)...)
+			b, _, _ = normalizeFragment(b)
 			if fragmentIsRecord(b) {
 				warnings = append(warnings, codeLinkWarnings(frag.abs, b, codeCache)...)
 				warnings = append(warnings, overrideWarnings(codex, frag.id, b, commit.read)...)
@@ -4669,6 +4755,8 @@ func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[
 			problems = append(problems, missingFragmentReadProblem(path, id, manifestPath, err))
 			continue
 		}
+		warnings = append(warnings, fragmentHeaderWarnings(path, raw)...)
+		raw, _, _ = normalizeFragment(raw)
 		if fragmentIsDraft(raw) {
 			warnings = append(warnings, path+": draft: true")
 		}
@@ -4722,6 +4810,7 @@ func stalePurposeWarnings(codex, manifestPath string, m manifest, actual, plain 
 		if err != nil {
 			return nil, false, errors.Join(errPurposeHypothesisUnavailable, fmt.Errorf("read fragment %s: %w", path, err))
 		}
+		raw, _, _ = normalizeFragment(raw)
 		part, err := fragmentBody(raw)
 		if err != nil {
 			return nil, false, errors.Join(errPurposeHypothesisUnavailable, fmt.Errorf("parse fragment %s: %w", path, err))
@@ -5315,6 +5404,10 @@ func appendOrphanProblem(codex string, referenced map[string]bool) ([]string, er
 	err := walkFragmentFiles(codex, func(path, id string) error {
 		if !referenced[id] {
 			b, err := os.ReadFile(path)
+			if err == nil {
+				warnings = append(warnings, fragmentHeaderWarnings(path, b)...)
+				b, _, _ = normalizeFragment(b)
+			}
 			if err == nil && fragmentIsRecord(b) {
 				return nil
 			}
@@ -5750,6 +5843,98 @@ func fragmentHeader(raw []byte) []byte {
 	}
 	return append([]byte(nil), raw[:4+end+4]...)
 }
+
+func rawFragmentHeader(raw []byte) []byte {
+	if !bytes.HasPrefix(raw, []byte("---\n")) {
+		return nil
+	}
+	for offset := 4; offset < len(raw); {
+		relEnd := bytes.IndexByte(raw[offset:], '\n')
+		if relEnd < 0 {
+			return nil
+		}
+		end := offset + relEnd
+		if bytes.Equal(raw[offset:end], []byte("---")) {
+			return append([]byte(nil), raw[:end+1]...)
+		}
+		offset = end + 1
+	}
+	return nil
+}
+
+// normalizeFragment returns canonical required-key order when the four keys
+// are present exactly once. Other header lines retain their relative order.
+// Findings are returned separately so only check decides whether to print them.
+func normalizeFragment(raw []byte) ([]byte, []string, bool) {
+	header := rawFragmentHeader(raw)
+	if len(header) == 0 {
+		return raw, nil, false
+	}
+	lines := bytes.SplitAfter(header, []byte("\n"))
+	if len(lines) < len(fragmentRequiredHeaderFields)+2 {
+		return raw, nil, false
+	}
+	fields := make(map[string][]byte, len(fragmentRequiredHeaderFields))
+	got := make([]string, 0, len(fragmentRequiredHeaderFields))
+	var findings []string
+	for _, line := range lines[1 : len(fragmentRequiredHeaderFields)+1] {
+		content := bytes.TrimSuffix(line, []byte("\n"))
+		key, _, ok := fragmentHeaderField(string(content))
+		if !ok {
+			return raw, nil, false
+		}
+		required := key + ":"
+		if !fragmentHeaderFieldKey(required) {
+			return raw, nil, false
+		}
+		_, rawValue, _ := bytes.Cut(content, []byte(":"))
+		if len(rawValue) > 0 && rawValue[0] != ' ' {
+			return raw, nil, false
+		}
+		if fields[required] != nil {
+			return raw, nil, false
+		}
+		fields[required] = line
+		got = append(got, key)
+	}
+	extraLines := append([][]byte(nil), lines[1+len(fragmentRequiredHeaderFields):len(lines)-1]...)
+	invalidKind := false
+	for i, line := range extraLines {
+		value, isKind := fragmentKindField(string(bytes.TrimSuffix(line, []byte("\n"))))
+		if isKind && value != "" && !slices.Contains(fragmentKinds, value) {
+			findings = append(findings, fmt.Sprintf("fragment header has invalid вид %q (allowed: шаг, указатель, справка)", value))
+			extraLines[i] = []byte("вид: справка\n")
+			invalidKind = true
+		}
+	}
+	for _, field := range fragmentRequiredHeaderFields {
+		if fields[field] == nil {
+			return raw, findings, false
+		}
+	}
+	want := make([]string, len(fragmentRequiredHeaderFields))
+	for i, field := range fragmentRequiredHeaderFields {
+		want[i] = strings.TrimSuffix(field, ":")
+	}
+	reordered := !slices.Equal(got, want)
+	if !reordered && !invalidKind {
+		return raw, findings, false
+	}
+	if reordered {
+		findings = append(findings, fmt.Sprintf("fragment header keys are out of order (got %s; want %s)", strings.Join(got, ", "), strings.Join(want, ", ")))
+	}
+	canonical := make([][]byte, 0, len(lines))
+	canonical = append(canonical, lines[0])
+	for _, field := range fragmentRequiredHeaderFields {
+		canonical = append(canonical, fields[field])
+	}
+	canonical = append(canonical, extraLines...)
+	canonical = append(canonical, lines[len(lines)-1])
+	normalizedHeader := bytes.Join(canonical, nil)
+	normalized := append(bytes.Clone(normalizedHeader), raw[len(header):]...)
+	return normalized, findings, true
+}
+
 func replaceHeaderID(header []byte, id string) []byte {
 	lines := bytes.SplitAfter(header, []byte("\n"))
 	for i, line := range lines {
@@ -5765,15 +5950,17 @@ func fragmentBody(b []byte) ([]byte, error) {
 		return nil, errors.New("invalid fragment header: expected opening ---")
 	}
 	lines := bytes.SplitAfter(b[4:], []byte("\n"))
-	want := []string{"id:", "цель:", "основание:", "снять_когда:"}
-	for i, key := range want {
+	want := fragmentRequiredHeaderFields
+	seen := make(map[string]bool, len(want))
+	for i := range want {
 		if i >= len(lines) {
-			return nil, fmt.Errorf("invalid fragment header: missing %s", key)
+			return nil, errors.New("invalid fragment header: missing closing ---")
 		}
-		line := strings.TrimSuffix(string(lines[i]), "\n")
-		if !strings.HasPrefix(line, key+" ") && line != key {
-			return nil, fmt.Errorf("invalid fragment header: expected %s", key)
+		key, err := acceptFragmentHeaderField(strings.TrimSuffix(string(lines[i]), "\n"), want, seen)
+		if err != nil {
+			return nil, err
 		}
+		seen[key] = true
 	}
 	if len(lines) <= len(want) {
 		return nil, errors.New("invalid fragment header: missing closing ---")
@@ -5784,10 +5971,8 @@ func fragmentBody(b []byte) ([]byte, error) {
 	}
 	for closeAt < len(lines) {
 		line := strings.TrimSpace(string(lines[closeAt]))
-		if value, isKind := fragmentKindField(line); isKind {
-			if value != "" && !slices.Contains(fragmentKinds, value) {
-				return nil, errors.New("invalid fragment header: invalid вид")
-			}
+		if value, isKind := fragmentKindField(line); isKind && value != "" && !slices.Contains(fragmentKinds, value) {
+			return nil, errors.New("invalid fragment header: invalid вид")
 		}
 		if optionalFragmentField(line) {
 			closeAt++
@@ -5808,6 +5993,47 @@ func fragmentBody(b []byte) ([]byte, error) {
 	return b[consumed:], nil
 }
 
+var fragmentRequiredHeaderFields = []string{"id:", "цель:", "основание:", "снять_когда:"}
+
+func acceptFragmentHeaderField(line string, want []string, seen map[string]bool) (string, error) {
+	key, _, ok := strings.Cut(line, ":")
+	key += ":"
+	if !ok || !fragmentHeaderFieldKey(key) {
+		for _, required := range want {
+			if !seen[required] {
+				return "", fmt.Errorf("invalid fragment header: expected %s", required)
+			}
+		}
+		return "", fmt.Errorf("invalid fragment header: expected %s", want[0])
+	}
+	if seen[key] {
+		return "", fmt.Errorf("invalid fragment header: duplicate %s", key)
+	}
+	if fragmentHeaderFieldKey(key) {
+		for _, required := range want {
+			if !seen[required] {
+				if key != required {
+					return "", fmt.Errorf("invalid fragment header: keys out of order: expected %s, got %s", required, key)
+				}
+				break
+			}
+		}
+	}
+	if !strings.HasPrefix(line, key+" ") && line != key {
+		return "", fmt.Errorf("invalid fragment header: expected %s", key)
+	}
+	return key, nil
+}
+
+func fragmentHeaderFieldKey(key string) bool {
+	switch key {
+	case "id:", "цель:", "основание:", "снять_когда:":
+		return true
+	default:
+		return false
+	}
+}
+
 func optionalFragmentField(line string) bool {
 	if value, isKind := fragmentKindField(line); isKind {
 		return value == "" || slices.Contains(fragmentKinds, value)
@@ -5822,12 +6048,29 @@ func optionalFragmentField(line string) bool {
 
 var fragmentKinds = []string{"шаг", "указатель", "справка"}
 
+func fragmentHeaderWarnings(path string, raw []byte) []string {
+	_, findings, _ := normalizeFragment(raw)
+	warnings := make([]string, len(findings))
+	for i, finding := range findings {
+		warnings[i] = path + ": " + finding
+	}
+	return warnings
+}
+
 func fragmentKindField(line string) (string, bool) {
-	field, value, ok := strings.Cut(line, ":")
+	field, value, ok := strings.Cut(strings.TrimSpace(line), ":")
 	if !ok || field != "вид" {
 		return "", false
 	}
 	return strings.TrimSpace(value), true
+}
+
+func fragmentHeaderField(line string) (string, string, bool) {
+	field, value, ok := strings.Cut(line, ":")
+	if !ok {
+		return "", "", false
+	}
+	return field, strings.TrimSpace(value), true
 }
 
 func ruleFieldWarnings(codex, path string, raw []byte, extraRoots ...string) ([]string, error) {

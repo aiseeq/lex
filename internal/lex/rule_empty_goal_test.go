@@ -89,6 +89,45 @@ func TestRuleFieldWarningsExcludeKindsHeadingsAndSkillHeaders(t *testing.T) {
 	}
 }
 
+func TestIndentedKindKeepsMainRuleClassification(t *testing.T) {
+	codex, _, fragment := ruleBasisFixture(t, "Правило без цели.\n", "цель: ", "основание: источник", "снять_когда: условие")
+	raw, err := os.ReadFile(fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeAt := bytes.LastIndex(raw, []byte("---\n"))
+	raw = append(bytes.Clone(raw[:closeAt]), append([]byte("  вид: шаг\n"), raw[closeAt:]...)...)
+	mustWrite(t, fragment, raw)
+	warnings, err := CheckWithWarnings(codex, CheckOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countWarningsContaining(warnings, fragment+": rule has empty цель") != 1 {
+		t.Fatalf("check warnings = %v, want main-compatible empty-goal warning", warnings)
+	}
+	if got := RuleWarningSummary(warnings); !strings.Contains(got, "правил без цели: 1") {
+		t.Fatalf("summary = %q, want exactly one rule without цель", got)
+	}
+
+	roleCodex, _ := roleBudgetFixture(t)
+	roleFragment := filepath.Join(roleCodex, "frag", "ordinary.md")
+	roleRaw, err := os.ReadFile(roleFragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roleRaw = bytes.Replace(roleRaw, []byte("цель: цель\n"), []byte("цель: \n"), 1)
+	roleRaw = bytes.Replace(roleRaw, []byte("тип: правило\n"), []byte("  вид: шаг\n"), 1)
+	mustWrite(t, roleFragment, roleRaw)
+	mustWrite(t, filepath.Join(roleCodex, "roles.tsv"), []byte("роль\tпредел\tманифесты\nmain-parity\t10\tordinary\n"))
+	builds, err := RoleBuilds(roleCodex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(builds) != 1 || builds[0].Rules != 1 {
+		t.Fatalf("--roles builds = %#v, want one rule as on main", builds)
+	}
+}
+
 func TestRuleAndKindConflictIsProblem(t *testing.T) {
 	codex, _, frag := ruleBasisFixture(t, "Текст.\n", "цель: ", "основание: ", "снять_когда: ")
 	raw, err := os.ReadFile(frag)
@@ -341,10 +380,161 @@ func TestUnmarkedListItemAfterHeading(t *testing.T) {
 	}
 }
 
-func TestUnknownFragmentKindRejected(t *testing.T) {
-	raw := []byte("---\nid: x\nцель: \nоснование: \nснять_когда: \nвид: неизвестно\n---\n- пункт\n")
-	if _, err := fragmentBody(raw); err == nil || !strings.Contains(err.Error(), "вид") {
-		t.Fatalf("fragmentBody error = %v, want an error naming вид", err)
+func TestFragmentHeaderFindingsDoNotReject(t *testing.T) {
+	codex := filepath.Join(t.TempDir(), "codex")
+	orderOutput, kindOutput := filepath.Join(t.TempDir(), "order.md"), filepath.Join(t.TempDir(), "kind.md")
+	if err := importData(codex, orderOutput, "order.md", []byte("Текст порядка.\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := importData(codex, kindOutput, "kind.md", []byte("Текст вида.\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	wantOrder, err := os.ReadFile(orderOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKind, err := os.ReadFile(kindOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		output string
+		edit   func([]byte) []byte
+	}{
+		{orderOutput, func(raw []byte) []byte {
+			lines := bytes.SplitAfter(raw, []byte("\n"))
+			return bytes.Join(append([][]byte{lines[0], lines[3], lines[1], lines[2]}, lines[4:]...), nil)
+		}},
+		{kindOutput, func(raw []byte) []byte {
+			return bytes.Replace(raw, []byte("снять_когда: \n"), []byte("снять_когда: \nвид: прочее\n"), 1)
+		}},
+	} {
+		m, err := readManifest(manifestOf(t, codex, filepath.Base(tc.output)))
+		if err != nil || len(m.parts) != 1 {
+			t.Fatalf("manifest for %s = %#v, err = %v", tc.output, m, err)
+		}
+		path := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, path, tc.edit(raw))
+	}
+
+	orderManifest, _ := readManifest(manifestOf(t, codex, "order.md"))
+	orderPath := filepath.Join(codex, "frag", filepath.FromSlash(orderManifest.parts[0])+".md")
+	orderRaw, _ := os.ReadFile(orderPath)
+	orderNormalized, _, ok := normalizeFragment(orderRaw)
+	if !ok {
+		t.Fatal("check/build normalization did not accept reordered required keys")
+	}
+	orderBody, err := fragmentBody(orderNormalized)
+	if err != nil || string(orderBody) != "Текст порядка.\n" {
+		t.Fatalf("reordered header body = %q, err = %v", orderBody, err)
+	}
+	kindManifest, _ := readManifest(manifestOf(t, codex, "kind.md"))
+	kindPath := filepath.Join(codex, "frag", filepath.FromSlash(kindManifest.parts[0])+".md")
+	kindRaw, _ := os.ReadFile(kindPath)
+	kindNormalized, _, ok := normalizeFragment(kindRaw)
+	if !ok {
+		t.Fatal("check/build normalization did not accept unknown вид")
+	}
+	kindBody, err := fragmentBody(kindNormalized)
+	if err != nil || string(kindBody) != "Текст вида.\n" {
+		t.Fatalf("unknown-kind header body = %q, err = %v", kindBody, err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatalf("Build with header findings: %v", err)
+	}
+	for output, want := range map[string][]byte{orderOutput: wantOrder, kindOutput: wantKind} {
+		got, err := os.ReadFile(output)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("Build output %s = %q, want canonical output %q; err = %v", output, got, want, err)
+		}
+	}
+	warnings, err := CheckWithWarnings(codex, CheckOptions{})
+	if err != nil || !hasHeaderFindingLine(warnings, orderPath, "out of order") || !hasHeaderFindingLine(warnings, kindPath, "invalid вид") {
+		t.Fatalf("warnings = %v, err = %v; want both header findings without error", warnings, err)
+	}
+}
+
+func TestStalePurposeCheckNormalizesFragmentHeader(t *testing.T) {
+	codex := filepath.Join(t.TempDir(), "codex")
+	output := filepath.Join(t.TempDir(), "stale.md")
+	if err := importData(codex, output, "stale.md", []byte("Текст.\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := manifestOf(t, codex, "stale.md")
+	m, err := readManifest(manifestPath)
+	if err != nil || len(m.parts) != 1 {
+		t.Fatalf("manifest = %#v, err = %v", m, err)
+	}
+	fragmentPath := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
+	raw, err := os.ReadFile(fragmentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	reordered := bytes.Join(append([][]byte{lines[0], lines[3], lines[1], lines[2]}, lines[4:]...), nil)
+	mustWrite(t, fragmentPath, reordered)
+	_, _, err = stalePurposeWarnings(codex, manifestPath, m, []byte("stale output\n"), []byte("expected output\n"), false, os.ReadFile)
+	if err != nil {
+		t.Fatalf("stale-output check rejected tolerated header: %v", err)
+	}
+}
+
+func TestFragmentBodyStillRejectsOtherMalformedRequiredHeaders(t *testing.T) {
+	for _, tc := range []struct{ name, raw, want string }{
+		{"duplicate", "---\nid: x\nцель: y\nцель: duplicate\nоснование: z\nснять_когда: q\n---\nbody\n", "duplicate"},
+		{"missing key", "---\nid: x\nцель: y\nснять_когда: q\n---\nbody\n", "expected основание"},
+		{"stray line", "---\nid: x\nцель: y\nstray\nоснование: z\nснять_когда: q\n---\nbody\n", "expected основание"},
+		{"draft before required keys", "---\nid: x\ndraft: true\nцель: y\nоснование: z\nснять_когда: q\n---\nbody\n", "expected цель"},
+		{"kind before required keys", "---\nid: x\nвид: шаг\nцель: y\nоснование: z\nснять_когда: q\n---\nbody\n", "expected цель"},
+		{"rule type before required keys", "---\nid: x\nтип: правило\nцель: y\nоснование: z\nснять_когда: q\n---\nbody\n", "expected цель"},
+		{"code before required keys", "---\nid: x\nкод: abc\nцель: y\nоснование: z\nснять_когда: q\n---\nbody\n", "expected цель"},
+		{"missing space", "---\nid:x\nцель: y\nоснование: z\nснять_когда: q\n---\nbody\n", "expected id:"},
+		{"space before colon", "---\nid: x\nцель: y\nоснование: z\nснять_когда: q\nвид : шаг\n---\nbody\n", "closing ---"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			codex, _, fragment := ruleBasisFixture(t, "body\n")
+			mustWrite(t, fragment, []byte(tc.raw))
+			_, err := CheckWithWarnings(codex, CheckOptions{})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("check error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFragmentBodyStillRejectsMissingClosingDelimiter(t *testing.T) {
+	raw := []byte("---\nid: x\nцель: \nоснование: \nснять_когда: \nвид: шаг\n- пункт\n")
+	codex, _, fragment := ruleBasisFixture(t, "body\n")
+	mustWrite(t, fragment, raw)
+	if _, err := CheckWithWarnings(codex, CheckOptions{}); err == nil || !strings.Contains(err.Error(), "closing ---") {
+		t.Fatalf("check error = %v, want missing closing delimiter", err)
+	}
+}
+
+func TestFragmentHeaderNormalizesReorderedKeysForReaders(t *testing.T) {
+	raw := []byte("---\nid: x\nоснование: ---\nснять_когда: условие\nцель: проверить\nвид: шаг\n---\nbody\n")
+	normalized, _, ok := normalizeFragment(raw)
+	if !ok {
+		t.Fatal("check/build normalizer did not accept reordered keys")
+	}
+	header := rawFragmentHeader(normalized)
+	want := "---\nid: x\nцель: проверить\nоснование: ---\nснять_когда: условие\nвид: шаг\n---\n"
+	if string(header) != want {
+		t.Fatalf("normalized header = %q, want %q", header, want)
+	}
+	body, err := fragmentBody(normalized)
+	if err != nil || string(body) != "body\n" {
+		t.Fatalf("normalized fragment body = %q, err = %v", body, err)
 	}
 }
 

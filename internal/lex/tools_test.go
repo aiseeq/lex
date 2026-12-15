@@ -22,6 +22,20 @@ func combinedDiskToolCheck(c *toolChecker, codex string) []string {
 	return append(problems, warnings...)
 }
 
+func TestToolDiskCheckToleratesReorderedFragmentHeader(t *testing.T) {
+	codex := filepath.Join(t.TempDir(), "codex")
+	path := filepath.Join(codex, "frag", "example.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, path, []byte("---\nid: example\nоснование: reason\nцель: goal\nснять_когда: later\n---\nplain body\n"))
+	checker := toolChecker{tools: []loadedTool{{loaded: true}}, seen: map[string]bool{}}
+	_, problems := checker.checkDiskFragmentsWithWarnings(codex, nil)
+	if len(problems) != 0 {
+		t.Fatalf("disk tool check rejected tolerated reordered header: %v", problems)
+	}
+}
+
 func requireToolMention(t *testing.T, c *toolChecker, path string, raw []byte, want string) {
 	t.Helper()
 	warnings, problems := splitToolCheck(c, path, raw)

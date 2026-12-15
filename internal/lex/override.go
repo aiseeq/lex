@@ -31,6 +31,14 @@ func overrideLinks(raw []byte) []overrideLink {
 }
 
 func overrideTarget(codex, id string, read func(string) ([]byte, error)) (string, error) {
+	return overrideTargetWithHeaderPolicy(codex, id, read, false)
+}
+
+func overrideTargetForCheck(codex, id string, read func(string) ([]byte, error)) (string, error) {
+	return overrideTargetWithHeaderPolicy(codex, id, read, true)
+}
+
+func overrideTargetWithHeaderPolicy(codex, id string, read func(string) ([]byte, error), tolerant bool) (string, error) {
 	if id == "" || filepath.IsAbs(id) || strings.HasSuffix(id, ".md") {
 		return "", fmt.Errorf("invalid fragment id %q", id)
 	}
@@ -42,6 +50,9 @@ func overrideTarget(codex, id string, read func(string) ([]byte, error)) (string
 	if err != nil {
 		return "", err
 	}
+	if tolerant {
+		raw, _, _ = normalizeFragment(raw)
+	}
 	body, err := fragmentBody(raw)
 	if err != nil {
 		return "", err
@@ -50,6 +61,7 @@ func overrideTarget(codex, id string, read func(string) ([]byte, error)) (string
 }
 
 func overrideWarnings(codex, id string, raw []byte, read func(string) ([]byte, error)) []string {
+	raw, _, _ = normalizeFragment(raw)
 	links := overrideLinks(raw)
 	if len(links) == 0 {
 		return nil
@@ -65,7 +77,7 @@ func overrideWarnings(codex, id string, raw []byte, read func(string) ([]byte, e
 			warnings = append(warnings, prefix+"обрыв связи")
 			continue
 		}
-		hash, err := overrideTarget(codex, link.target, read)
+		hash, err := overrideTargetForCheck(codex, link.target, read)
 		if err != nil {
 			warnings = append(warnings, prefix+"id не найден или недоступен: "+err.Error())
 			continue
