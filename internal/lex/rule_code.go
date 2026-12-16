@@ -285,7 +285,7 @@ func writeLostCodeLinks(codex string, lost []lostCodeLink) error {
 	return os.WriteFile(lostCodePath(codex), append(b, '\n'), fileMode)
 }
 
-// CodeDebt lists mismatches and links whose fragments disappeared during refresh.
+// CodeDebt lists mismatches and links whose fragments disappeared.
 func CodeDebt(codex string) ([]string, error) {
 	codex, err := canonicalCodex(codex, false)
 	if err != nil {
@@ -297,7 +297,7 @@ func CodeDebt(codex string) ([]string, error) {
 	}
 	var result []string
 	for _, link := range lost {
-		result = append(result, fmt.Sprintf("%s: code link %s lost during refresh", link.Fragment, link.Target))
+		result = append(result, fmt.Sprintf("%s: code link %s lost", link.Fragment, link.Target))
 	}
 	err = filepath.WalkDir(filepath.Join(codex, "frag"), func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {

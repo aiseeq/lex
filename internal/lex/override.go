@@ -222,8 +222,10 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 	occupants := map[string]int{}
 	for i, id := range ids {
 		occupants[id] = matched[i]
-		if matched[i] >= 0 && old[matched[i]].bodyHash == sha(units[i]) {
-			renames[old[matched[i]].id] = id
+		// Use the same pairing as the header writer, including matches
+		// that differ only in trailing line breaks. ID-only matches stay put.
+		if j := matched[i]; j >= 0 && old[j].id != id {
+			renames[old[j].id] = id
 		}
 	}
 	root := resolvePath(filepath.Join(codex, "frag"))
