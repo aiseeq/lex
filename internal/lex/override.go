@@ -16,8 +16,12 @@ type overrideLink struct {
 }
 
 func overrideLinks(raw []byte) []overrideLink {
+	return overrideLinksInHeader(fragmentHeader(raw))
+}
+
+func overrideLinksInHeader(header []byte) []overrideLink {
 	var links []overrideLink
-	for line := range strings.SplitSeq(string(fragmentHeader(raw)), "\n") {
+	for line := range strings.SplitSeq(string(header), "\n") {
 		switch {
 		case strings.HasPrefix(line, "переопределяет: "):
 			links = append(links, overrideLink{target: strings.TrimPrefix(line, "переопределяет: ")})
@@ -111,7 +115,7 @@ func setOverrideLinks(raw []byte, links []overrideLink) []byte {
 		if strings.HasPrefix(line, "переопределяет: ") || strings.HasPrefix(line, "переопределяет_обрыв: ") || strings.HasPrefix(line, "переопределяет_sha256: ") {
 			continue
 		}
-		if (line == "draft: true" || line == "---" && out.Len() > 0) && !inserted {
+		if (strings.TrimSpace(line) == "draft: true" || line == "---" && out.Len() > 0) && !inserted {
 			writeLinks()
 			inserted = true
 		}
@@ -235,6 +239,11 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 			return err
 		}
 		links := overrideLinks(raw)
+		// Refresh must detect affected links even when the closing delimiter
+		// is missing, so it can reject the fragment before any writes.
+		if len(rawFragmentHeader(raw)) == 0 && bytes.HasPrefix(raw, []byte("---\n")) {
+			links = overrideLinksInHeader(raw)
+		}
 		if !remapRefreshOverrideLinks(links, renames, occupants, old) {
 			return nil
 		}

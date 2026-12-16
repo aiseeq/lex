@@ -3877,12 +3877,15 @@ func warnSharedOutputsToRebuild(codex, selected string, edits []preparedFragment
 func manifestKey(path string) string { return strings.TrimSuffix(filepath.Base(path), ".yaml") }
 func replaceFragmentBody(file, old, repl []byte) []byte {
 	header := bytes.TrimSuffix(file, old)
-	if bytes.HasPrefix(header, []byte("---\n")) {
-		if closeAt := bytes.Index(header[4:], []byte("---\n")); closeAt >= 0 {
-			frontMatter := header[:4+closeAt]
-			frontMatter = bytes.Replace(frontMatter, []byte("draft: true\n"), nil, 1)
-			header = append(frontMatter, header[4+closeAt:]...)
+	if frontMatter := rawFragmentHeader(header); len(frontMatter) != 0 {
+		lines := bytes.SplitAfter(frontMatter, []byte("\n"))
+		for i, line := range lines {
+			if bytes.Equal(line, []byte("draft: true\n")) {
+				lines[i] = nil
+				break
+			}
 		}
+		header = append(bytes.Join(lines, nil), header[len(frontMatter):]...)
 	}
 	return append(header, repl...)
 }
@@ -3890,14 +3893,10 @@ func replaceFragmentBody(file, old, repl []byte) []byte {
 var absorbReplaceFragmentBody = replaceFragmentBody
 
 func fragmentIsDraft(fragment []byte) bool {
-	if !bytes.HasPrefix(fragment, []byte("---\n")) {
+	header := rawFragmentHeader(fragment)
+	if len(header) == 0 {
 		return false
 	}
-	closing := bytes.Index(fragment[4:], []byte("---\n"))
-	if closing < 0 {
-		return false
-	}
-	header := fragment[4 : 4+closing]
 	for line := range bytes.SplitSeq(header, []byte("\n")) {
 		if bytes.Equal(bytes.TrimSpace(line), []byte("draft: true")) {
 			return true
@@ -5872,14 +5871,7 @@ func slug(b []byte) string {
 }
 func sha(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 func fragmentHeader(raw []byte) []byte {
-	if !bytes.HasPrefix(raw, []byte("---\n")) {
-		return nil
-	}
-	end := bytes.Index(raw[4:], []byte("---\n"))
-	if end < 0 {
-		return nil
-	}
-	return append([]byte(nil), raw[:4+end+4]...)
+	return rawFragmentHeader(raw)
 }
 
 func rawFragmentHeader(raw []byte) []byte {
@@ -5941,7 +5933,8 @@ func normalizeFragment(raw []byte) ([]byte, []string, bool) {
 		value, isKind := fragmentKindField(string(bytes.TrimSuffix(line, []byte("\n"))))
 		if isKind && value != "" && !slices.Contains(fragmentKinds, value) {
 			findings = append(findings, fmt.Sprintf("fragment header has invalid вид %q (allowed: шаг, указатель, справка)", value))
-			extraLines[i] = []byte("вид: справка\n")
+			prefix := line[:bytes.Index(line, []byte("вид:"))]
+			extraLines[i] = append(bytes.Clone(prefix), []byte("вид: справка\n")...)
 			invalidKind = true
 		}
 	}
@@ -5983,22 +5976,34 @@ func replaceHeaderID(header []byte, id string) []byte {
 	}
 	return bytes.Join(lines, nil)
 }
+
+func fragmentHeaderOutOfOrder(b []byte) bool {
+	_, findings, _ := normalizeFragment(b)
+	for _, finding := range findings {
+		if strings.HasPrefix(finding, "fragment header keys are out of order") {
+			return true
+		}
+	}
+	return false
+}
+
 func fragmentBody(b []byte) ([]byte, error) {
 	if !bytes.HasPrefix(b, []byte("---\n")) {
 		return nil, errors.New("invalid fragment header: expected opening ---")
 	}
 	lines := bytes.SplitAfter(b[4:], []byte("\n"))
 	want := fragmentRequiredHeaderFields
-	seen := make(map[string]bool, len(want))
-	for i := range want {
+	if fragmentHeaderOutOfOrder(b) {
+		return nil, errors.New("invalid fragment header: keys out of order")
+	}
+	for i, key := range want {
 		if i >= len(lines) {
-			return nil, errors.New("invalid fragment header: missing closing ---")
+			return nil, fmt.Errorf("invalid fragment header: missing %s", key)
 		}
-		key, err := acceptFragmentHeaderField(strings.TrimSuffix(string(lines[i]), "\n"), want, seen)
-		if err != nil {
-			return nil, err
+		line := strings.TrimSuffix(string(lines[i]), "\n")
+		if !strings.HasPrefix(line, key+" ") && line != key {
+			return nil, fmt.Errorf("invalid fragment header: expected %s", key)
 		}
-		seen[key] = true
 	}
 	if len(lines) <= len(want) {
 		return nil, errors.New("invalid fragment header: missing closing ---")
@@ -6032,36 +6037,6 @@ func fragmentBody(b []byte) ([]byte, error) {
 }
 
 var fragmentRequiredHeaderFields = []string{"id:", "цель:", "основание:", "снять_когда:"}
-
-func acceptFragmentHeaderField(line string, want []string, seen map[string]bool) (string, error) {
-	key, _, ok := strings.Cut(line, ":")
-	key += ":"
-	if !ok || !fragmentHeaderFieldKey(key) {
-		for _, required := range want {
-			if !seen[required] {
-				return "", fmt.Errorf("invalid fragment header: expected %s", required)
-			}
-		}
-		return "", fmt.Errorf("invalid fragment header: expected %s", want[0])
-	}
-	if seen[key] {
-		return "", fmt.Errorf("invalid fragment header: duplicate %s", key)
-	}
-	if fragmentHeaderFieldKey(key) {
-		for _, required := range want {
-			if !seen[required] {
-				if key != required {
-					return "", fmt.Errorf("invalid fragment header: keys out of order: expected %s, got %s", required, key)
-				}
-				break
-			}
-		}
-	}
-	if !strings.HasPrefix(line, key+" ") && line != key {
-		return "", fmt.Errorf("invalid fragment header: expected %s", key)
-	}
-	return key, nil
-}
 
 func fragmentHeaderFieldKey(key string) bool {
 	switch key {

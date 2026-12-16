@@ -406,7 +406,7 @@ func confirmedCodeFragment(path string, raw []byte) ([]byte, error) {
 	}
 	var header strings.Builder
 	for line := range strings.SplitSeq(string(fragmentHeader(raw)), "\n") {
-		if line == "---" || line == "" || strings.HasPrefix(line, "код: ") || strings.HasPrefix(line, "код_sha256: ") || strings.HasPrefix(line, "текст_sha256: ") || line == "draft: true" {
+		if line == "---" || line == "" || strings.HasPrefix(line, "код: ") || strings.HasPrefix(line, "код_sha256: ") || strings.HasPrefix(line, "текст_sha256: ") || strings.TrimSpace(line) == "draft: true" {
 			continue
 		}
 		header.WriteString(line + "\n")

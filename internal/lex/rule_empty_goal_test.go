@@ -491,8 +491,9 @@ func TestStalePurposeCheckNormalizesFragmentHeader(t *testing.T) {
 
 func TestFragmentBodyStillRejectsOtherMalformedRequiredHeaders(t *testing.T) {
 	for _, tc := range []struct{ name, raw, want string }{
-		{"duplicate", "---\nid: x\nцель: y\nцель: duplicate\nоснование: z\nснять_когда: q\n---\nbody\n", "duplicate"},
-		{"missing key", "---\nid: x\nцель: y\nснять_когда: q\n---\nbody\n", "expected основание"},
+		{"duplicate", "---\nid: x\nцель: y\nцель: duplicate\nоснование: z\nснять_когда: q\n---\nbody\n", "invalid fragment header: expected основание:"},
+		{"missing key", "---\nid: x\nцель: y\nснять_когда: q\n---\nbody\n", "invalid fragment header: expected основание:"},
+		{"truncated after id", "---\nid: x", "invalid fragment header: missing цель:"},
 		{"stray line", "---\nid: x\nцель: y\nstray\nоснование: z\nснять_когда: q\n---\nbody\n", "expected основание"},
 		{"draft before required keys", "---\nid: x\ndraft: true\nцель: y\nоснование: z\nснять_когда: q\n---\nbody\n", "expected цель"},
 		{"kind before required keys", "---\nid: x\nвид: шаг\nцель: y\nоснование: z\nснять_когда: q\n---\nbody\n", "expected цель"},
@@ -505,7 +506,7 @@ func TestFragmentBodyStillRejectsOtherMalformedRequiredHeaders(t *testing.T) {
 			codex, _, fragment := ruleBasisFixture(t, "body\n")
 			mustWrite(t, fragment, []byte(tc.raw))
 			_, err := CheckWithWarnings(codex, CheckOptions{})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || ((tc.name == "missing key" || tc.name == "duplicate" || tc.name == "truncated after id") && !strings.HasSuffix(err.Error(), ": "+tc.want)) {
 				t.Fatalf("check error = %v, want %q", err, tc.want)
 			}
 		})

@@ -312,7 +312,10 @@ func transferUserQuotes(raw, body []byte, id string) ([]byte, []byte, int, []quo
 		text = text[:bounds[0]] + text[bounds[1]:]
 	}
 	headerBody := raw[:len(raw)-len(body)]
-	updated := setBasis(append(headerBody, []byte(text)...), strings.Join(replacements, "; "))
+	updated, ok := setBasis(append(headerBody, []byte(text)...), strings.Join(replacements, "; "))
+	if !ok {
+		return nil, nil, 0, untouched, fmt.Errorf("%s: cannot move quotes: missing основание field", id)
+	}
 	newBody, err := fragmentBody(updated)
 	if err != nil {
 		return nil, nil, 0, untouched, err
@@ -417,17 +420,23 @@ func quoteRemovalBounds(text string, start, end int) (int, int) {
 	return start, end
 }
 
-func setBasis(raw []byte, added string) []byte {
-	lines := bytes.SplitAfter(raw, []byte("\n"))
+func setBasis(raw []byte, added string) ([]byte, bool) {
+	header := rawFragmentHeader(raw)
+	lines := bytes.SplitAfter(header, []byte("\n"))
 	for i, line := range lines {
-		if after, ok := bytes.CutPrefix(line, []byte("основание: ")); ok {
+		after, ok := bytes.CutPrefix(line, []byte("основание: "))
+		if bytes.Equal(line, []byte("основание:\n")) {
+			after = nil
+			ok = true
+		}
+		if ok {
 			value := bytes.TrimSuffix(after, []byte("\n"))
 			if len(value) != 0 {
 				added = string(value) + "; " + added
 			}
 			lines[i] = []byte("основание: " + added + "\n")
-			break
+			return append(bytes.Join(lines, nil), raw[len(header):]...), true
 		}
 	}
-	return bytes.Join(lines, nil)
+	return nil, false
 }
