@@ -753,7 +753,7 @@ func protectRefreshFragments(codex, topic string, m manifest, units [][]byte, he
 			return nil, nil, fmt.Errorf("%s: refresh would change a fragment shared with %s; run `lex absorb --codex %s %s`", m.out, strings.Join(others, ", "), ShellQuoteArg(codex), ShellQuoteArg(m.out))
 		}
 	}
-	permutationRefusal := refreshPermutationRefusal(m.out, headers, matched, permutation)
+	permutationRefusal := refreshPermutationRefusal("refresh", m.out, headers, matched, permutation)
 	if len(units) == len(headers) {
 		return units, permutationRefusal, checkRefreshHeaderLoss(codex, m.out, headers, used)
 	}
@@ -2305,7 +2305,7 @@ func absorbPurePartMove(codex, selected string, m manifest, layout purposeLayout
 		if err != nil {
 			return true, err
 		}
-		changed := replaceFragmentBody(raw, body, normalizeMovePosition(body, at < len(order)-1, compact))
+		changed := moveFragmentBody(raw, body, normalizeMovePosition(body, at < len(order)-1, compact))
 		updated.fragmentHashes[id] = sha(changed)
 		edits = append(edits, preparedFragmentEdit{part: id, path: path, updated: changed, hash: sha(changed)})
 	}
@@ -2342,7 +2342,7 @@ func planPurePartMove(codex string, m manifest, layout purposeLayout, actual []b
 		if err != nil {
 			return nil, nil, false, false, err
 		}
-		changed := replaceFragmentBody(raw, body, normalizeMovePosition(body, at < len(order)-1, compact))
+		changed := moveFragmentBody(raw, body, normalizeMovePosition(body, at < len(order)-1, compact))
 		if !bytes.Equal(raw, changed) {
 			changedOwners = append(changedOwners, source)
 		}
@@ -2565,6 +2565,9 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 	if err != nil {
 		return err
 	}
+	if err := plan.checkPermutation(codex, m); err != nil {
+		return err
+	}
 	if err := verifyAbsorbPlan(codex, plan, actual, options.DraftDir, manifestKey(selected), m.out, fileBytes); err != nil {
 		return err
 	}
@@ -2607,7 +2610,11 @@ func (plan absorbPlan) checkHeaderLoss(codex string, parts []string, force bool)
 		}
 		// A deleted rule may take its purpose with it. Purpose ownership
 		// was already checked above. Never infer deletion from a replacement.
-		if header == nil && len(plan.fragments) == 0 && onlyHeaderFields(old.header, "цель") {
+		deleted, err := plan.mayDiscardDeletedPurpose(codex, parts, old.header, header)
+		if err != nil {
+			return nil, err
+		}
+		if deleted {
 			continue
 		}
 		if !force && !onlyCodeLinks(old.header) {
@@ -3996,7 +4003,21 @@ func warnSharedOutputsToRebuild(codex, selected string, edits []preparedFragment
 func manifestKey(path string) string { return strings.TrimSuffix(filepath.Base(path), ".yaml") }
 
 func headerWithoutDraft(header []byte) []byte {
-	return bytes.Replace(header, []byte("\ndraft: true\n"), []byte("\n"), 1)
+	var result []byte
+	for line := range bytes.SplitAfterSeq(header, []byte("\n")) {
+		if bytes.Equal(bytes.TrimSpace(line), []byte("draft: true")) {
+			continue
+		}
+		result = append(result, line...)
+	}
+	return result
+}
+
+func moveFragmentBody(file, old, repl []byte) []byte {
+	if bytes.Equal(old, repl) {
+		return file
+	}
+	return replaceFragmentBody(file, old, repl)
 }
 
 func replaceFragmentBody(file, old, repl []byte) []byte {

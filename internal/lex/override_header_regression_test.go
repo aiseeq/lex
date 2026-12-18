@@ -140,14 +140,25 @@ func TestIndentedDraftWritersPreserveLinksAndQuote(t *testing.T) {
 				t.Fatalf("fragment = %s, err = %v", got, err)
 			}
 			header := rawFragmentHeader(got)
-			if bytes.Count(header, []byte("draft: true\n")) != 1 || !bytes.Contains(header, []byte("основание: ---\n")) || !bytes.Contains(header, []byte("код: "+card+"\n")) || !bytes.Contains(header, []byte("переопределяет: "+target+"\n")) || !bytes.HasSuffix(header, []byte("draft: true\n---\n")) || bytes.Count(body, []byte(quote)) != 1 {
+			if !bytes.Contains(header, []byte("основание: ---\n")) || !bytes.Contains(header, []byte("код: "+card+"\n")) || !bytes.Contains(header, []byte("переопределяет: "+target+"\n")) || bytes.Count(body, []byte(quote)) != 1 {
 				t.Fatalf("fragment lost a field or quote: %s", got)
 			}
 			if command == "absorb" && !bytes.Contains(body, []byte("Поправка уточнена")) {
 				t.Fatalf("absorb did not move edit: %s", got)
 			}
 			warnings, err := CheckWithWarnings(codex, CheckOptions{})
-			if err != nil || !hasHeaderFindingLine(warnings, path, "draft: true") {
+			wantDraft := command != "absorb"
+			wantDraftCount := 0
+			if wantDraft {
+				wantDraftCount = 1
+			}
+			if count := bytes.Count(header, []byte("draft: true\n")); count != wantDraftCount {
+				t.Fatalf("draft count = %d, want %d: %s", count, wantDraftCount, got)
+			}
+			if fragmentIsDraft(got) != wantDraft || bytes.HasSuffix(header, []byte("draft: true\n---\n")) != wantDraft {
+				t.Fatalf("draft = %v, want %v: %s", fragmentIsDraft(got), wantDraft, got)
+			}
+			if err != nil || hasHeaderFindingLine(warnings, path, "draft: true") != wantDraft {
 				t.Fatalf("check warnings = %v, err = %v", warnings, err)
 			}
 		})

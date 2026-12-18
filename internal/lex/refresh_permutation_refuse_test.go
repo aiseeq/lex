@@ -27,6 +27,9 @@ func TestRefreshRefusesPermutationThatMisassignsFilledHeaders(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "refresh does not reorder items with filled headers") || !strings.Contains(err.Error(), "restore the entire previous source file") || !strings.Contains(err.Error(), "original separators and final newline") || strings.Contains(err.Error(), "absorb") || strings.Contains(err.Error(), "build --force") {
 		t.Fatalf("refresh error = %v; want refusal and only the safe recovery advice", err)
 	}
+	if !strings.HasSuffix(err.Error(), "refresh refused: full permutation") {
+		t.Fatalf("refresh refusal suffix = %v", err)
+	}
 	for _, id := range m.parts {
 		if !strings.Contains(err.Error(), id) {
 			t.Errorf("refusal %q does not name moved part %q", err, id)

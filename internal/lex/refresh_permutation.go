@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
 var errRefreshPermutation = errors.New("refresh refused: full permutation")
+var errAbsorbPermutation = errors.New("absorb refused: full permutation")
 
 // refreshIndexPermutation records the source-to-clean-unit relationship before
 // protectRefreshFragments can move separator bytes between units.
@@ -67,7 +71,7 @@ func buildRefreshIndexPermutation(oldPlain []byte, newUnits [][]byte, spans []pu
 	return &refreshIndexPermutation{newToOld: newToOld, oldOwners: owners}
 }
 
-func refreshPermutationRefusal(out string, headers []preservedFragmentHeader, finalMatched []int, permutation *refreshIndexPermutation) error {
+func refreshPermutationRefusal(operation, out string, headers []preservedFragmentHeader, finalMatched []int, permutation *refreshIndexPermutation) error {
 	if permutation == nil || len(permutation.newToOld) != len(finalMatched) {
 		return nil
 	}
@@ -89,5 +93,117 @@ func refreshPermutationRefusal(out string, headers []preservedFragmentHeader, fi
 	if len(moved) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%s: refresh does not reorder items with filled headers (%s); to avoid losing headers, restore the entire previous source file, including its original separators and final newline: %w", out, strings.Join(moved, ", "), errRefreshPermutation)
+	refusal := errRefreshPermutation
+	if operation == "absorb" {
+		refusal = errAbsorbPermutation
+	}
+	return fmt.Errorf("%s: %s does not reorder items with filled headers (%s); to avoid losing headers, restore the entire previous source file, including its original separators and final newline: %w", out, operation, strings.Join(moved, ", "), refusal)
+}
+
+// checkPermutation compares the actual fragment assignment in an absorb plan
+// with the same unique-unit permutation recognized by refresh.
+func (plan absorbPlan) checkPermutation(codex string, m manifest) error {
+	old, err := readPlainPartLayout(codex, m)
+	if err != nil {
+		return err
+	}
+	headers, err := readFragmentHeaders(codex, m.parts)
+	if err != nil {
+		return err
+	}
+	overrides := make(map[string][]byte)
+	for _, edit := range plan.edits {
+		overrides[edit.path] = edit.updated
+	}
+	for _, group := range plan.fragments {
+		for _, frag := range group {
+			overrides[frag.path] = frag.raw
+		}
+	}
+	var plain []byte
+	var spans []purposeSpan
+	for _, id := range plan.manifest.parts {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		raw, ok := overrides[path]
+		if !ok {
+			raw, err = os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("%s: read fragment for permutation check: %w", path, err)
+			}
+		}
+		body, err := fragmentBody(raw)
+		if err != nil {
+			return err
+		}
+		start := len(absorbLines(plain))
+		plain = append(plain, body...)
+		spans = append(spans, purposeSpan{start: start, end: len(absorbLines(plain)), id: id})
+	}
+	units := split(plain)
+	permutation := buildRefreshIndexPermutation(old.plain, units, old.plainSpans)
+	if permutation == nil {
+		return nil
+	}
+	matched := make([]int, len(units))
+	line := 0
+	for i, unit := range units {
+		matched[i] = -1
+		for _, span := range spans {
+			if span.start <= line && line < span.end {
+				matched[i] = slices.Index(m.parts, span.id)
+				break
+			}
+		}
+		line += len(absorbLines(unit))
+	}
+	if err := refreshPermutationRefusal("absorb", m.out, headers, matched, permutation); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (plan absorbPlan) mayDiscardDeletedPurpose(codex string, parts []string, oldHeader, newHeader []byte) (bool, error) {
+	if len(newHeader) != 0 || len(plan.fragments) != 0 || !onlyHeaderFields(oldHeader, "цель") {
+		return false, nil
+	}
+	return plan.confirmsRuleDeletion(codex, parts)
+}
+
+// A surviving fragment gaining units can conceal a merge, even when another
+// fragment disappears. Only allow the purpose deletion exception when the
+// total unit count falls and no surviving edited fragment grows.
+func (plan absorbPlan) confirmsRuleDeletion(codex string, parts []string) (bool, error) {
+	oldCount, newCount := 0, 0
+	for _, id := range parts {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return false, fmt.Errorf("%s: check rule deletion: %w", path, err)
+		}
+		body, err := fragmentBody(raw)
+		if err != nil {
+			return false, fmt.Errorf("%s: check rule deletion: %w", path, err)
+		}
+		count := len(split(body))
+		oldCount += count
+		if !slices.Contains(plan.manifest.parts, id) {
+			continue
+		}
+		next := body
+		for _, edit := range plan.edits {
+			if edit.path == path {
+				next, err = fragmentBody(edit.updated)
+				if err != nil {
+					return false, fmt.Errorf("%s: check edited rule: %w", path, err)
+				}
+				break
+			}
+		}
+		n := len(split(next))
+		if n > count {
+			return false, nil
+		}
+		newCount += n
+	}
+	return newCount < oldCount, nil
 }
