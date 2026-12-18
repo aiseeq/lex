@@ -451,11 +451,14 @@ func TestCheckRuleFields(t *testing.T) {
 		}
 	}
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
-	if err != nil || len(warnings) != 3 {
+	if err != nil || len(warnings) != 2 {
 		t.Fatalf("rule warnings = %v, err = %v", warnings, err)
 	}
 	if countWarningsContaining(warnings, fragments[0]+": rule has empty цель")+countWarningsContaining(warnings, fragments[1]+": rule has empty цель") != 1 {
 		t.Fatalf("empty цель warning count = %v", warnings)
+	}
+	if countWarningsContaining(warnings, "rule has empty основание") != 1 || countWarningsContaining(warnings, "снять_когда") != 0 {
+		t.Fatalf("only цель and основание should warn for the marked rule: %v", warnings)
 	}
 	if err := Build(codex, true); err != nil {
 		t.Fatalf("build --check: %v", err)
@@ -469,16 +472,21 @@ func TestRuleBasisEmptyBasis(t *testing.T) {
 	assertRuleBasis(t, warnings, err, 1, frag, "основание")
 }
 
-func TestRuleBasisEmptyRemove(t *testing.T) {
-	codex, _, frag := ruleBasisFixture(t, "Правило.\n", "основание: источник", "снять_когда: ")
+func TestRuleBasisEmptyRemoveAllowed(t *testing.T) {
+	codex, _, frag := ruleBasisFixture(t, "Правило.\n", "цель: назначение", "основание: источник", "снять_когда: ")
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
-	assertRuleBasis(t, warnings, err, 1, frag, "снять_когда")
+	if err != nil || len(warnings) != 0 || strings.Contains(RuleWarningSummary(warnings), "снять_когда") {
+		t.Fatalf("empty снять_когда warned despite a filled основание: warnings = %v, summary = %q, err = %v", warnings, RuleWarningSummary(warnings), err)
+	}
+	if strings.Contains(strings.Join(warnings, "\n"), frag) {
+		t.Fatalf("unexpected warning for %s: %v", frag, warnings)
+	}
 }
 
 func TestRuleBasisEmptyPurposeOk(t *testing.T) {
 	codex, _, _ := ruleBasisFixture(t, "Правило.\n", "цель: ", "основание: источник", "снять_когда: условие")
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
-	if err != nil || RuleWarningSummary(warnings) != "правил без основания: 0, без условия снятия: 0; фрагментов с цитатой пользователя в тексте: 0; правил без цели: 1; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0" {
+	if err != nil || RuleWarningSummary(warnings) != "правил без основания: 0; фрагментов с цитатой пользователя в тексте: 0; правил без цели: 1; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0" {
 		t.Fatalf("warnings = %v, err = %v", warnings, err)
 	}
 }
@@ -491,18 +499,18 @@ func TestRuleBasisPurposeOnly(t *testing.T) {
 	}
 	mustWrite(t, frag, bytes.Replace(raw, []byte("тип: правило\n"), nil, 1))
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
-	if err != nil || RuleWarningSummary(warnings) != "правил без основания: 1, без условия снятия: 1; фрагментов с цитатой пользователя в тексте: 0; правил без цели: 0; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0" || len(warnings) != 2 {
+	if err != nil || RuleWarningSummary(warnings) != "правил без основания: 1; фрагментов с цитатой пользователя в тексте: 0; правил без цели: 0; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0" || len(warnings) != 1 {
 		t.Fatalf("warnings = %v, err = %v", warnings, err)
 	}
-	if !strings.Contains(strings.Join(warnings, "\n"), "основание") || !strings.Contains(strings.Join(warnings, "\n"), "снять_когда") {
-		t.Fatalf("warnings do not name both empty fields: %v", warnings)
+	if !strings.Contains(strings.Join(warnings, "\n"), "основание") || strings.Contains(strings.Join(warnings, "\n"), "снять_когда") {
+		t.Fatalf("warnings should name only the empty основание: %v", warnings)
 	}
 }
 
 func TestRuleBasisPlainFragment(t *testing.T) {
 	codex, _, _ := ruleBasisFixture(t, "Обычный текст.\n")
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
-	if err != nil || RuleWarningSummary(warnings) != "правил без основания: 0, без условия снятия: 0; фрагментов с цитатой пользователя в тексте: 0; правил без цели: 0; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0" {
+	if err != nil || RuleWarningSummary(warnings) != "правил без основания: 0; фрагментов с цитатой пользователя в тексте: 0; правил без цели: 0; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0" {
 		t.Fatalf("warnings = %v, err = %v", warnings, err)
 	}
 }
@@ -594,12 +602,12 @@ func TestRuleBasisSharedFragment(t *testing.T) {
 func TestRuleBasisBothEmpty(t *testing.T) {
 	codex, _, frag := ruleBasisFixture(t, "Правило.\n", "основание: ", "снять_когда: ")
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
-	if err != nil || RuleWarningSummary(warnings) != "правил без основания: 1, без условия снятия: 1; фрагментов с цитатой пользователя в тексте: 0; правил без цели: 1; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0" || len(warnings) != 3 {
+	if err != nil || RuleWarningSummary(warnings) != "правил без основания: 1; фрагментов с цитатой пользователя в тексте: 0; правил без цели: 1; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0" || len(warnings) != 2 {
 		t.Fatalf("warnings = %v, summary = %q, err = %v", warnings, RuleWarningSummary(warnings), err)
 	}
 	if countWarningsContaining(warnings, frag+": rule has empty основание") != 1 ||
-		countWarningsContaining(warnings, frag+": rule has empty снять_когда") != 1 {
-		t.Fatalf("warnings do not contain both empty fields exactly once: %v", warnings)
+		countWarningsContaining(warnings, frag+": rule has empty снять_когда") != 0 {
+		t.Fatalf("warnings should contain only the empty основание: %v", warnings)
 	}
 }
 
@@ -636,17 +644,15 @@ func ruleBasisFixture(t *testing.T, body string, fields ...string) (string, stri
 
 func assertRuleBasis(t *testing.T, warnings []string, err error, count int, path, field string) {
 	t.Helper()
-	basis, removal, quote := 0, 0, 0
+	basis, quote := 0, 0
 	switch {
 	case strings.Contains(field, "цитата пользователя в тексте"):
 		quote = count
-	case field == "снять_когда":
-		removal = count
 	default:
 		basis = count
 	}
 	goal := countWarningsContaining(warnings, path+": rule has empty цель")
-	want := fmt.Sprintf("правил без основания: %d, без условия снятия: %d; фрагментов с цитатой пользователя в тексте: %d; правил без цели: %d; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0", basis, removal, quote, goal)
+	want := fmt.Sprintf("правил без основания: %d; фрагментов с цитатой пользователя в тексте: %d; правил без цели: %d; пунктов без полей: 0; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0", basis, quote, goal)
 	if err != nil || RuleWarningSummary(warnings) != want {
 		t.Fatalf("warnings = %v, summary = %q, want %q, err = %v", warnings, RuleWarningSummary(warnings), want, err)
 	}

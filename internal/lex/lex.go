@@ -6254,7 +6254,7 @@ func fragmentIsRuleByFields(raw, body []byte, values map[string][]string) bool {
 	return false
 }
 
-// ruleOnlyWarnings are the field warnings of a rule: empty or restating цель, empty основание or снять_когда, and the permanent-rule form of снять_когда.
+// ruleOnlyWarnings are the field warnings of a rule: empty or restating цель, empty основание, and the permanent-rule form of снять_когда.
 func ruleOnlyWarnings(path string, body []byte, values map[string][]string) []string {
 	var warnings []string
 	if !nonemptyHeaderValue(values, "цель") {
@@ -6262,10 +6262,8 @@ func ruleOnlyWarnings(path string, body []byte, values map[string][]string) []st
 	} else if goalRestatesBody(values["цель"][len(values["цель"])-1], body) {
 		warnings = append(warnings, path+goalRestatesWarning)
 	}
-	for _, field := range []string{"основание", "снять_когда"} {
-		if !nonemptyHeaderValue(values, field) {
-			warnings = append(warnings, fmt.Sprintf("%s: rule has empty %s", path, field))
-		}
+	if !nonemptyHeaderValue(values, "основание") {
+		warnings = append(warnings, fmt.Sprintf("%s: rule has empty основание", path))
 	}
 	if nonemptyHeaderValue(values, "снять_когда") {
 		warnings = append(warnings, permanentRuleWarnings(path, values["снять_когда"][len(values["снять_когда"])-1])...)
@@ -6466,7 +6464,6 @@ const (
 	positionalReferenceWarning = ": ссылка по положению"
 	itemHasNoFieldsWarning     = ": item has no fields"
 	emptyBasisWarning          = ": rule has empty основание"
-	emptyRemovalWarning        = ": rule has empty снять_когда"
 	textQuoteWarning           = ": цитата пользователя в тексте, место ей — основание"
 	bareRemovalWarning         = ": снять_когда «не снимается» без причины — пиши «не снимается — <почему одной фразой>»"
 	genericRemovalWarning      = ": снять_когда «не снимается» с общей причиной без пояснения — пиши «не снимается — <почему одной фразой>»"
@@ -6483,7 +6480,6 @@ func isRuleBasisWarning(warning string) bool {
 		strings.Contains(warning, goalRestatesWarning) ||
 		strings.Contains(warning, positionalReferenceWarning) ||
 		strings.Contains(warning, emptyBasisWarning) ||
-		strings.Contains(warning, emptyRemovalWarning) ||
 		strings.Contains(warning, textQuoteWarning) ||
 		strings.Contains(warning, bareRemovalWarning) ||
 		strings.Contains(warning, genericRemovalWarning) ||
@@ -6501,7 +6497,7 @@ func IsPermanentRuleNote(warning string) bool {
 
 // RuleWarningSummary returns the closing line of lex check: how many warnings of each rule kind there are.
 func RuleWarningSummary(warnings []string) string {
-	basis, removal, quote, goal, restates, positional, basisPaths := 0, 0, 0, 0, 0, 0, 0
+	basis, quote, goal, restates, positional, basisPaths := 0, 0, 0, 0, 0, 0
 	bare, generic, until, empty, separators, permanent, overRole := 0, 0, 0, 0, 0, 0, 0
 	roleBudgetConfigured := false
 	items := make(map[string]bool)
@@ -6527,8 +6523,6 @@ func RuleWarningSummary(warnings []string) string {
 			basisPaths++
 		case strings.Contains(warning, emptyBasisWarning):
 			basis++
-		case strings.Contains(warning, emptyRemovalWarning):
-			removal++
 		case strings.Contains(warning, textQuoteWarning):
 			quote++
 		case strings.HasSuffix(warning, permanentRuleNote):
@@ -6545,7 +6539,7 @@ func RuleWarningSummary(warnings []string) string {
 			separators++
 		}
 	}
-	summary := fmt.Sprintf("правил без основания: %d, без условия снятия: %d; фрагментов с цитатой пользователя в тексте: %d; правил без цели: %d; пунктов без полей: %d; цель пересказывает пункт: %d; ссылок по положению: %d; битых ссылок в основании: %d; постоянных правил: %d, из них без причины: %d, с общей причиной: %d; «не снимается, пока»: %d; пустых фрагментов: %d; пустых разделителей: %d", basis, removal, quote, goal, len(items), restates, positional, basisPaths, permanent, bare, generic, until, empty, separators)
+	summary := fmt.Sprintf("правил без основания: %d; фрагментов с цитатой пользователя в тексте: %d; правил без цели: %d; пунктов без полей: %d; цель пересказывает пункт: %d; ссылок по положению: %d; битых ссылок в основании: %d; постоянных правил: %d, из них без причины: %d, с общей причиной: %d; «не снимается, пока»: %d; пустых фрагментов: %d; пустых разделителей: %d", basis, quote, goal, len(items), restates, positional, basisPaths, permanent, bare, generic, until, empty, separators)
 	if roleBudgetConfigured {
 		summary += fmt.Sprintf("; сборок сверх предела роли: %d", overRole)
 	}

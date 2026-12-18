@@ -42,7 +42,7 @@ func TestRuleFieldWarningsEmptyGoalOnlyForRules(t *testing.T) {
 	// цель alone keeps a fragment a rule (check-rule-basis, 12.11): its other fields are reported, its цель is not.
 	if countWarningsContaining(goalOnlyWarnings, goalOnly+": rule has empty цель") != 0 ||
 		countWarningsContaining(goalOnlyWarnings, goalOnly+": rule has empty основание") != 1 ||
-		countWarningsContaining(goalOnlyWarnings, goalOnly+": rule has empty снять_когда") != 1 {
+		countWarningsContaining(goalOnlyWarnings, goalOnly+": rule has empty снять_когда") != 0 {
 		t.Fatalf("цель-only rule warnings = %v", goalOnlyWarnings)
 	}
 }
@@ -192,10 +192,13 @@ func TestSkillHeaderWithRuleTextGetsRuleFieldWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"цель", "основание", "снять_когда"} {
+	for _, field := range []string{"цель", "основание"} {
 		if countWarningsContaining(warnings, frag+": rule has empty "+field) != 1 {
 			t.Fatalf("missing empty %s warning: %v", field, warnings)
 		}
+	}
+	if countWarningsContaining(warnings, frag+": rule has empty снять_когда") != 0 {
+		t.Fatalf("empty снять_когда should not warn: %v", warnings)
 	}
 }
 

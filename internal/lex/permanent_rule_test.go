@@ -50,7 +50,6 @@ func TestPermanentRuleRemovalWarnings(t *testing.T) {
 				{bareRemovalWarning, tc.bare},
 				{genericRemovalWarning, tc.generic},
 				{untilRemovalWarning, tc.until},
-				{emptyRemovalWarning, 0},
 			} {
 				if got := countWarningsContaining(warnings, frag+want.suffix); got != want.count {
 					t.Fatalf("warnings %q: count %d, want %d; warnings = %v", want.suffix, got, want.count, warnings)
