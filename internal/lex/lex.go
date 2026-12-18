@@ -163,10 +163,12 @@ var errRefreshHeaderLoss = errors.New("refresh would discard a fragment header")
 var errAbsorbHeaderLoss = errors.New("this change would discard non-empty fragment header fields")
 
 type refreshAssessment struct {
-	sourceData []byte
-	headers    []preservedFragmentHeader
-	units      [][]byte
-	noChange   bool
+	sourceData         []byte
+	headers            []preservedFragmentHeader
+	units              [][]byte
+	permutation        *refreshIndexPermutation
+	permutationRefusal error
+	noChange           bool
 }
 
 type removedSharedFragment struct {
@@ -305,61 +307,71 @@ func assessRefresh(codex, topic, manifestPath string, m manifest, diskData []byt
 		sourceData: sourceData,
 		noChange:   sha(sourceData) == m.hash,
 	}
-	if !assessment.noChange {
-		var layout purposeLayout
-		if purposeEnabled {
-			layout, err = readPurposeLayout(codex, m)
-		} else {
-			layout, err = readPlainPartLayout(codex, m)
-		}
-		if err != nil {
-			return assessment, err
-		}
-		if turnedWhollyCRLF(layout.rendered, sourceData) {
-			return assessment, wholeFileCRLFRefusal(m.out, codex, "lex import --refresh", layout.rendered)
-		}
-		sharedFlag, sharedHint, hintErr := codexSharedForceHintDetailed(codex, m, layout.rendered, sourceData, catalog)
-		if hintErr != nil && !sharedHintPlanRefusal(hintErr) {
-			return assessment, hintErr
-		}
-		if absorbBoundaryConflict(hintErr) {
-			removed, removalErr := refreshRemovedSharedOutputs(codex, topic, m, cleanData, purposeEnabled, catalog)
-			if removalErr != nil {
-				return assessment, removalErr
-			}
-			if len(removed) > 0 {
-				return assessment, refreshSharedRemovalConflict(codex, manifestPath, m, sourceData, removed, catalog)
-			}
-		}
-		if sharedFlag != "" {
-			return assessment, fmt.Errorf("%s: refresh would edit a shared fragment%s; run `lex absorb%s --codex %s %s`", m.out, sharedHint, sharedFlag, ShellQuoteArg(codex), ShellQuoteArg(m.out))
-		}
-		otherOutputs, err := refreshRemovedSharedOutputs(codex, topic, m, cleanData, purposeEnabled, catalog)
-		if err != nil {
-			return assessment, err
-		}
-		if len(otherOutputs) > 0 {
-			return assessment, refreshSharedRemovalRefusal(m.out, codex, otherOutputs, false)
-		}
-		if validationErr != nil {
-			return assessment, validationErr
-		}
-		assessment.headers, err = readFragmentHeaders(codex, m.parts)
-		if err != nil {
-			return assessment, err
-		}
-		if purposeEnabled {
-			assessment.units, err = refreshPurposeUnits(sourceData, assessment.headers)
-			if err != nil {
-				return assessment, err
-			}
-		} else {
-			assessment.units = split(cleanData)
-		}
-		assessment.units, err = protectRefreshFragments(codex, topic, m, assessment.units, assessment.headers, catalog)
+	if assessment.noChange {
+		return assessment, nil
+	}
+	assessment, err = assessChangedRefresh(codex, topic, manifestPath, m, sourceData, cleanData, purposeEnabled, validationErr, assessment, catalog)
+	if err != nil {
 		return assessment, err
 	}
 	return assessment, nil
+}
+
+func assessChangedRefresh(codex, topic, manifestPath string, m manifest, sourceData, cleanData []byte, purposeEnabled bool, validationErr error, assessment refreshAssessment, catalog *manifestCatalog) (refreshAssessment, error) {
+	var layout purposeLayout
+	var err error
+	if purposeEnabled {
+		layout, err = readPurposeLayout(codex, m)
+	} else {
+		layout, err = readPlainPartLayout(codex, m)
+	}
+	if err != nil {
+		return assessment, err
+	}
+	if turnedWhollyCRLF(layout.rendered, sourceData) {
+		return assessment, wholeFileCRLFRefusal(m.out, codex, "lex import --refresh", layout.rendered)
+	}
+	sharedFlag, sharedHint, hintErr := codexSharedForceHintDetailed(codex, m, layout.rendered, sourceData, catalog)
+	if hintErr != nil && !sharedHintPlanRefusal(hintErr) {
+		return assessment, hintErr
+	}
+	if absorbBoundaryConflict(hintErr) {
+		removed, removalErr := refreshRemovedSharedOutputs(codex, topic, m, cleanData, purposeEnabled, catalog)
+		if removalErr != nil {
+			return assessment, removalErr
+		}
+		if len(removed) > 0 {
+			return assessment, refreshSharedRemovalConflict(codex, manifestPath, m, sourceData, removed, catalog)
+		}
+	}
+	if sharedFlag != "" {
+		return assessment, fmt.Errorf("%s: refresh would edit a shared fragment%s; run `lex absorb%s --codex %s %s`", m.out, sharedHint, sharedFlag, ShellQuoteArg(codex), ShellQuoteArg(m.out))
+	}
+	otherOutputs, err := refreshRemovedSharedOutputs(codex, topic, m, cleanData, purposeEnabled, catalog)
+	if err != nil {
+		return assessment, err
+	}
+	if len(otherOutputs) > 0 {
+		return assessment, refreshSharedRemovalRefusal(m.out, codex, otherOutputs, false)
+	}
+	if validationErr != nil {
+		return assessment, validationErr
+	}
+	assessment.headers, err = readFragmentHeaders(codex, m.parts)
+	if err != nil {
+		return assessment, err
+	}
+	if purposeEnabled {
+		assessment.units, err = refreshPurposeUnits(sourceData, assessment.headers)
+		if err != nil {
+			return assessment, err
+		}
+	} else {
+		assessment.units = split(cleanData)
+	}
+	assessment.permutation = buildRefreshIndexPermutation(layout.plain, assessment.units, layout.plainSpans)
+	assessment.units, assessment.permutationRefusal, err = protectRefreshFragments(codex, topic, m, assessment.units, assessment.headers, catalog, assessment.permutation)
+	return assessment, err
 }
 
 func refreshSharedRemovalConflict(codex, manifestPath string, m manifest, actual []byte, removed []removedSharedFragment, catalog *manifestCatalog) error {
@@ -548,18 +560,25 @@ func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data 
 		return preparedManifestImport{}, false, fmt.Errorf("%s: source changed; re-import with --refresh", abs)
 	}
 	preservedHeaders, units := assessment.headers, assessment.units
-	if err := validateImportedFragmentTargets(codex, topic, units, preservedHeaders, nil); err != nil {
-		return preparedManifestImport{}, false, err
-	}
-	if len(preservedHeaders) > 0 {
-		if err := rewriteOverridesAfterRefresh(codex, topic, units, preservedHeaders, true); err != nil {
-			return preparedManifestImport{}, false, err
-		}
+	if refusal := refreshPlanRefusal(codex, topic, preservedHeaders, units, assessment.permutationRefusal); refusal != nil {
+		return preparedManifestImport{}, false, refusal
 	}
 	if err := removeRefreshPrivateFragments(codex, old, catalog); err != nil {
 		return preparedManifestImport{}, false, err
 	}
 	return preparedManifestImport{old: old, preservedHeaders: preservedHeaders, units: units, sourceData: assessment.sourceData}, false, nil
+}
+
+func refreshPlanRefusal(codex, topic string, headers []preservedFragmentHeader, units [][]byte, permutationRefusal error) error {
+	if err := validateImportedFragmentTargets(codex, topic, units, headers, nil); err != nil {
+		return err
+	}
+	if len(headers) > 0 {
+		if err := rewriteOverridesAfterRefresh(codex, topic, units, headers, true); err != nil {
+			return err
+		}
+	}
+	return permutationRefusal
 }
 
 func primaryImportOccupiedFragmentIDs(codex string) (map[string]bool, error) {
@@ -689,12 +708,12 @@ func primaryImportOrphanCandidates(codex, topic string, primaryImport bool) ([]s
 
 // Check shared bodies and header loss against the final split, after moving
 // separators that would otherwise change shared fragments.
-func protectRefreshFragments(codex, topic string, m manifest, units [][]byte, headers []preservedFragmentHeader, catalog *manifestCatalog) ([][]byte, error) {
+func protectRefreshFragments(codex, topic string, m manifest, units [][]byte, headers []preservedFragmentHeader, catalog *manifestCatalog, permutation *refreshIndexPermutation) ([][]byte, error, error) {
 	ids, _, _ := matchImportedHeaders(topic, units, headers)
 	for i, id := range ids {
 		others, err := otherOutputsForPart(id, m.out, catalog)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(others) == 0 {
 			continue
@@ -702,11 +721,11 @@ func protectRefreshFragments(codex, topic string, m manifest, units [][]byte, he
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("%s: read shared fragment: %w", path, err)
+			return nil, nil, fmt.Errorf("%s: read shared fragment: %w", path, err)
 		}
 		body, err := fragmentBody(raw)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if i+1 < len(units) && bytes.HasPrefix(units[i], body) {
 			extra := units[i][len(body):]
@@ -720,7 +739,7 @@ func protectRefreshFragments(codex, topic string, m manifest, units [][]byte, he
 	for i, id := range ids {
 		others, err := otherOutputsForPart(id, m.out, catalog)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(others) == 0 {
 			continue
@@ -728,16 +747,17 @@ func protectRefreshFragments(codex, topic string, m manifest, units [][]byte, he
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("%s: read shared fragment: %w", path, err)
+			return nil, nil, fmt.Errorf("%s: read shared fragment: %w", path, err)
 		}
 		if matched[i] < 0 || !bytes.Equal(raw, append(append([]byte(nil), replaceHeaderID(headers[matched[i]].header, id)...), units[i]...)) {
-			return nil, fmt.Errorf("%s: refresh would change a fragment shared with %s; run `lex absorb --codex %s %s`", m.out, strings.Join(others, ", "), ShellQuoteArg(codex), ShellQuoteArg(m.out))
+			return nil, nil, fmt.Errorf("%s: refresh would change a fragment shared with %s; run `lex absorb --codex %s %s`", m.out, strings.Join(others, ", "), ShellQuoteArg(codex), ShellQuoteArg(m.out))
 		}
 	}
+	permutationRefusal := refreshPermutationRefusal(m.out, headers, matched, permutation)
 	if len(units) == len(headers) {
-		return units, checkRefreshHeaderLoss(codex, m.out, headers, used)
+		return units, permutationRefusal, checkRefreshHeaderLoss(codex, m.out, headers, used)
 	}
-	return units, nil
+	return units, permutationRefusal, nil
 }
 
 func checkRefreshHeaderLoss(codex, out string, headers []preservedFragmentHeader, used []bool) error {
@@ -2128,9 +2148,11 @@ func readPlainPartLayout(codex string, m manifest) (purposeLayout, error) {
 			return l, err
 		}
 		start := len(absorbLines(l.rendered))
+		plainStart := len(absorbLines(l.plain))
 		l.rendered = append(l.rendered, body...)
 		l.plain = append(l.plain, body...)
 		l.spans = append(l.spans, purposeSpan{id: id, start: start, end: len(absorbLines(l.rendered))})
+		l.plainSpans = append(l.plainSpans, purposeSpan{id: id, start: plainStart, end: len(absorbLines(l.plain))})
 	}
 	return l, nil
 }
@@ -5713,6 +5735,11 @@ func statusFileChanged(actual []byte, manifestPath string, m manifest) bool {
 
 func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath string, m manifest, actual, want []byte, catalog *manifestCatalog) error {
 	assessment, refreshErr := assessRefresh(codex, manifestKey(manifestPath), manifestPath, m, actual, catalog)
+	if refreshErr == nil && !assessment.noChange {
+		if planErr := refreshPlanRefusal(codex, manifestKey(manifestPath), assessment.headers, assessment.units, assessment.permutationRefusal); errors.Is(planErr, errRefreshPermutation) {
+			refreshErr = planErr
+		}
+	}
 	fragmentsChanged := fragmentsChangedSinceBuild(codex, manifestPath, m, want)
 	rel, err := filepath.Rel(home, m.out)
 	if err != nil {
@@ -5731,6 +5758,10 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 		return nil
 	}
 	if errors.Is(refreshErr, errRefreshHeaderLoss) {
+		entry.Refusal = pathDetail(m.out, refreshErr.Error())
+		return nil
+	}
+	if errors.Is(refreshErr, errRefreshPermutation) {
 		entry.Refusal = pathDetail(m.out, refreshErr.Error())
 		return nil
 	}

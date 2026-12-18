@@ -155,6 +155,7 @@ type purposeLayout struct {
 	rendered, plain []byte
 	owners          map[int]string
 	spans           []purposeSpan
+	plainSpans      []purposeSpan
 }
 
 func rejectStalePurposes(codex string, m manifest, actual []byte) error {
@@ -189,6 +190,7 @@ func readPurposeLayoutWithRead(codex string, m manifest, read func(string) ([]by
 	}
 	enabled = enabled && !m.purposeOff
 	line := 0
+	plainLine := 0
 	for _, id := range m.parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		raw, err := read(path)
@@ -211,6 +213,9 @@ func readPurposeLayoutWithRead(codex string, m manifest, read func(string) ([]by
 			line++
 		}
 		layout.spans = append(layout.spans, purposeSpan{id, start, line})
+		plainStart := plainLine
+		plainLine += len(absorbLines(body))
+		layout.plainSpans = append(layout.plainSpans, purposeSpan{id, plainStart, plainLine})
 		layout.rendered = append(layout.rendered, part...)
 		layout.plain = append(layout.plain, body...)
 	}
