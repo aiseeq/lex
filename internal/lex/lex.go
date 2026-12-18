@@ -361,16 +361,17 @@ func assessChangedRefresh(codex, topic, manifestPath string, m manifest, sourceD
 	if err != nil {
 		return assessment, err
 	}
+	permutationUnits := split(cleanData)
 	if purposeEnabled {
 		assessment.units, err = refreshPurposeUnits(sourceData, assessment.headers)
 		if err != nil {
 			return assessment, err
 		}
 	} else {
-		assessment.units = split(cleanData)
+		assessment.units = permutationUnits
 	}
-	assessment.permutation = buildRefreshIndexPermutation(layout.plain, assessment.units, layout.plainSpans)
-	assessment.units, assessment.permutationRefusal, err = protectRefreshFragments(codex, topic, m, assessment.units, assessment.headers, catalog, assessment.permutation)
+	assessment.permutation = buildRefreshIndexPermutation(layout.plain, permutationUnits, layout.plainSpans)
+	assessment.units, assessment.permutationRefusal, err = protectRefreshFragments(codex, topic, m, assessment.units, permutationUnits, assessment.headers, catalog, assessment.permutation)
 	return assessment, err
 }
 
@@ -708,7 +709,7 @@ func primaryImportOrphanCandidates(codex, topic string, primaryImport bool) ([]s
 
 // Check shared bodies and header loss against the final split, after moving
 // separators that would otherwise change shared fragments.
-func protectRefreshFragments(codex, topic string, m manifest, units [][]byte, headers []preservedFragmentHeader, catalog *manifestCatalog, permutation *refreshIndexPermutation) ([][]byte, error, error) {
+func protectRefreshFragments(codex, topic string, m manifest, units, permutationUnits [][]byte, headers []preservedFragmentHeader, catalog *manifestCatalog, permutation *refreshIndexPermutation) ([][]byte, error, error) {
 	ids, _, _ := matchImportedHeaders(topic, units, headers)
 	for i, id := range ids {
 		others, err := otherOutputsForPart(id, m.out, catalog)
@@ -753,7 +754,8 @@ func protectRefreshFragments(codex, topic string, m manifest, units [][]byte, he
 			return nil, nil, fmt.Errorf("%s: refresh would change a fragment shared with %s; run `lex absorb --codex %s %s`", m.out, strings.Join(others, ", "), ShellQuoteArg(codex), ShellQuoteArg(m.out))
 		}
 	}
-	permutationRefusal := refreshPermutationRefusal("refresh", m.out, headers, matched, permutation)
+	_, permutationMatched, _ := matchImportedHeaders(topic, permutationUnits, headers)
+	permutationRefusal := refreshPermutationRefusal("refresh", m.out, headers, permutationMatched, permutation)
 	if len(units) == len(headers) {
 		return units, permutationRefusal, checkRefreshHeaderLoss(codex, m.out, headers, used)
 	}

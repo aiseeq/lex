@@ -27,7 +27,7 @@ func buildRefreshIndexPermutation(oldPlain []byte, newUnits [][]byte, spans []pu
 	}
 	positions := make(map[string][]int, len(oldUnits))
 	for i, unit := range oldUnits {
-		key := string(bytes.TrimRight(unit, "\r\n"))
+		key := refreshPermutationUnitKey(unit)
 		positions[key] = append(positions[key], i)
 	}
 	for _, indexes := range positions {
@@ -38,7 +38,7 @@ func buildRefreshIndexPermutation(oldPlain []byte, newUnits [][]byte, spans []pu
 	newToOld := make([]int, len(newUnits))
 	used := make([]bool, len(oldUnits))
 	for i, unit := range newUnits {
-		indexes := positions[string(bytes.TrimRight(unit, "\r\n"))]
+		indexes := positions[refreshPermutationUnitKey(unit)]
 		found := -1
 		for _, oldIndex := range indexes {
 			if !used[oldIndex] {
@@ -71,22 +71,42 @@ func buildRefreshIndexPermutation(oldPlain []byte, newUnits [][]byte, spans []pu
 	return &refreshIndexPermutation{newToOld: newToOld, oldOwners: owners}
 }
 
+// Leading blank lines belong to the document boundary, not to a unit's
+// identity. Ignore them on both sides so adding or removing one does not hide
+// an otherwise exact permutation.
+func refreshPermutationUnitKey(unit []byte) string {
+	return string(bytes.TrimRight(bytes.TrimLeft(unit, "\r\n"), "\r\n"))
+}
+
 func refreshPermutationRefusal(operation, out string, headers []preservedFragmentHeader, finalMatched []int, permutation *refreshIndexPermutation) error {
 	if permutation == nil || len(permutation.newToOld) != len(finalMatched) {
 		return nil
 	}
-	intendedPosition := make(map[int]int, len(permutation.newToOld))
+	intendedPositions := make(map[int]map[int]struct{}, len(permutation.newToOld))
 	for newIndex, oldUnitIndex := range permutation.newToOld {
-		intendedPosition[permutation.oldOwners[oldUnitIndex]] = newIndex
+		owner := permutation.oldOwners[oldUnitIndex]
+		if intendedPositions[owner] == nil {
+			intendedPositions[owner] = make(map[int]struct{})
+		}
+		intendedPositions[owner][newIndex] = struct{}{}
 	}
 	var moved []string
 	for newIndex, oldHeaderIndex := range finalMatched {
 		if oldHeaderIndex < 0 || oldHeaderIndex >= len(headers) || !headers[oldHeaderIndex].hasValues {
 			continue
 		}
-		intendedIndex, ok := intendedPosition[oldHeaderIndex]
-		if !ok || intendedIndex == newIndex {
+		positions, ok := intendedPositions[oldHeaderIndex]
+		if !ok {
 			continue
+		}
+		if _, expected := positions[newIndex]; expected {
+			continue
+		}
+		intendedIndex := len(permutation.newToOld)
+		for candidate := range positions {
+			if candidate < intendedIndex {
+				intendedIndex = candidate
+			}
 		}
 		moved = append(moved, fmt.Sprintf("%s: %d → %d", headers[oldHeaderIndex].id, intendedIndex+1, newIndex+1))
 	}

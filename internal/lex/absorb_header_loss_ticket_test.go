@@ -91,6 +91,28 @@ func TestAbsorbHeaderLossTicketIndentedDraft(t *testing.T) {
 		t.Fatalf("check: %v %v", warnings, err)
 	}
 }
+func TestAbsorbMultipleUnitsInFilledFragmentCanChangeSeparators(t *testing.T) {
+	codex, out, m := ticketFixture(t, "- Read.\n")
+	path := ticketHeader(t, codex, m.parts[0], "основание", "книга")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte("- Read.\n"), []byte("- Read.\n\n- Б.\n- В.\n"), 1)
+	mustWrite(t, path, raw)
+	m.fragmentHashes[m.parts[0]] = sha(raw)
+	if err := writeManifest(manifestOf(t, codex, "rules.md"), m, m.links); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, []byte("- Read.\n- Б.\n- В.\n"))
+	if err := Absorb(codex, out, AbsorbOptions{}); err != nil {
+		t.Fatalf("absorb same-owner separator edit = %v", err)
+	}
+}
+
 func TestAbsorbHeaderLossTicketPermutation(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ordinary", true: "shared"}[shared], func(t *testing.T) {

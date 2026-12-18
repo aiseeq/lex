@@ -377,7 +377,7 @@ func TestRefreshPermutationReview3LeadingLFChanges(t *testing.T) {
 			t.Fatal("refused refresh changed codex files")
 		}
 	})
-	t.Run("new leading LF remains a main-success case", func(t *testing.T) {
+	t.Run("new leading LF with permutation is refused", func(t *testing.T) {
 		root, codex, out := quoteFixture(t, "Вступление.\n\n- Читай (пользователь 03.02: «книга»).\n\n- Пиши (пользователь 03.02: «ручка»).\n")
 		if err := QuotesToBasis(codex, QuotesToBasisOptions{Apply: true, Report: filepath.Join(root, "quotes.json")}); err != nil {
 			t.Fatal(err)
@@ -386,10 +386,78 @@ func TestRefreshPermutationReview3LeadingLFChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustWrite(t, out, []byte("\nВступление.\n\n- Пиши.\n\n- Читай.\n"))
-		if err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root}); err != nil {
-			t.Fatalf("refresh = %v; want main's successful refresh for changed text", err)
+		before := writerFileHashes(t, codex)
+		err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root})
+		if !errorsIsRefreshPermutation(err) {
+			t.Fatalf("refresh = %v; want permutation refusal", err)
+		}
+		if !mapsEqual(before, writerFileHashes(t, codex)) {
+			t.Fatal("refused refresh changed codex files")
 		}
 	})
+}
+
+func TestRefreshPermutationAcceptsMultipleUnitsOwnedByOneFilledFragment(t *testing.T) {
+	plain := []byte("- Read.\n- Б.\n- В.\n")
+	units := split(plain)
+	permutation := buildRefreshIndexPermutation(plain, units, []purposeSpan{{id: "rules/fragment-1", start: 0, end: 3}})
+	if permutation == nil {
+		t.Fatal("same-order units were not recognized as a permutation")
+	}
+	err := refreshPermutationRefusal("absorb", "rules.md", []preservedFragmentHeader{{id: "rules/fragment-1", hasValues: true}}, []int{0, 0, 0}, permutation)
+	if err != nil {
+		t.Fatalf("same-owner edit refused: %v", err)
+	}
+}
+
+func TestRefreshPermutationNormalizesChangedLeadingLF(t *testing.T) {
+	root, codex, out := quoteFixture(t, "Вступление.\n\n- Читай (пользователь 03.02: «книга»).\n\n- Пиши (пользователь 03.02: «ручка»).\n")
+	if err := QuotesToBasis(codex, QuotesToBasisOptions{Apply: true, Report: filepath.Join(root, "quotes.json")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root}); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, []byte("\nВступление.\n\n- Пиши.\n\n- Читай.\n"))
+	before := writerFileHashes(t, codex)
+	err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root})
+	if !errorsIsRefreshPermutation(err) {
+		t.Fatalf("refresh = %v; want permutation refusal", err)
+	}
+	if !mapsEqual(before, writerFileHashes(t, codex)) {
+		t.Fatal("refused refresh changed codex files")
+	}
+}
+
+func TestRefreshPermutationRecognizesTargetsAfterCleanup(t *testing.T) {
+	codex, out, m := ticketFixture(t, "- Intro.\n- Next.\n- Action Читай.\n\n- Action Пиши.\n")
+	mustWrite(t, filepath.Join(codex, "purpose.json"), []byte("{\"print\":true}\n"))
+	ticketHeader(t, codex, m.parts[0], "цель", "тест")
+	ticketHeader(t, codex, m.parts[2], "основание", "книга")
+	ticketHeader(t, codex, m.parts[3], "основание", "ручка")
+	for _, id := range m.parts {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.fragmentHashes[id] = sha(raw)
+	}
+	if err := writeManifest(manifestOf(t, codex, "rules.md"), m, m.links); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, []byte("- Intro.\n\n  Зачем: тест\n- Next.\n- Action Пиши.\n\n- Action Читай.\n"))
+	before := writerFileHashes(t, codex)
+	err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: filepath.Dir(codex)})
+	if !errorsIsRefreshPermutation(err) {
+		t.Fatalf("refresh = %v; want permutation refusal", err)
+	}
+	if !mapsEqual(before, writerFileHashes(t, codex)) {
+		t.Fatal("refused refresh changed codex files")
+	}
 }
 
 func errorsIsRefreshPermutation(err error) bool {
@@ -449,6 +517,46 @@ func TestRefreshKeepsMainBodyMatchesForFilledPermutation(t *testing.T) {
 	}
 	if got, err := os.ReadFile(out); err != nil || string(got) != "- Beta.\n- Alpha.\n" {
 		t.Fatalf("output after refresh = %q, %v; want requested reorder", got, err)
+	}
+}
+
+func TestRefreshPrintedPurposeKeepsMainLayoutWhenSeparated(t *testing.T) {
+	codex, out, m := ticketFixture(t, "- Один.\n- Два.\n- Три.\n")
+	root := filepath.Dir(codex)
+	mustWrite(t, filepath.Join(codex, "purpose.json"), []byte("{\"print\":true}\n"))
+
+	for i, field := range []struct{ name, value string }{{"основание", "книга"}, {"цель", "тест"}, {"основание", "ручка"}} {
+		ticketHeader(t, codex, m.parts[i], field.name, field.value)
+		path := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[i])+".md")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.fragmentHashes[m.parts[i]] = sha(raw)
+	}
+	if err := writeManifest(manifestOf(t, codex, "rules.md"), m, m.links); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, []byte("- Ноль.\n- Один.\n- Два.\n\n  Зачем: тест\n- Три.\n"))
+	if err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root}); err != nil {
+		t.Fatal(err)
+	}
+	m = mustReadManifest(t, manifestOf(t, codex, "rules.md"))
+	found := false
+	for _, id := range m.parts {
+		raw, err := os.ReadFile(filepath.Join(codex, "frag", filepath.FromSlash(id)+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if headerFieldValue(fragmentHeader(raw), "цель") == "тест" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("refresh lost the printed purpose header")
 	}
 }
 
