@@ -34,7 +34,7 @@ var round4Cases = []round4Case{
 	{"r2_section_neighbor", "## A\n- Повтор.\n- Повтор.\n- Повтор.\n- Итог.\n", "## A\n- Повтор.\n- Итог.\n- Повтор.\n- Повтор.\n", map[int]string{1: "книга"}, map[int]string{}, 1, 0, 0, 0, []round4Part{{"a-1", "## A\n", "", ""}, {"fragment-1", "- Повтор.\n", "(пользователь 03.02: «книга»)", ""}, {"fragment-2", "- Итог.\n", "", ""}, {"fragment-3", "- Повтор.\n", "", ""}, {"fragment-4", "- Повтор.\n", "", ""}}, "fragment-1", false},
 	{"r2_neighbor", "- Повтор.\n- Повтор.\n- Итог.\n", "- Итог.\n- Повтор.\n- Повтор.\n", map[int]string{0: "книга", 1: "ручка"}, map[int]string{}, 0, 0, 0, 0, []round4Part{{"fragment-1", "- Итог.\n", "", ""}, {"fragment-2", "- Повтор.\n", "(пользователь 03.02: «книга»)", ""}, {"fragment-3", "- Повтор.\n", "(пользователь 03.02: «ручка»)", ""}}, "fragment-2", false},
 	{"r2_nested_neighbor", "## A\n### Правила\n- Повтор.\n## B\n### Правила\n- Повтор.\n## Итог\n", "## Итог\n## A\n### Правила\n- Повтор.\n## B\n### Правила\n- Повтор.\n", map[int]string{2: "книга", 5: "ручка"}, map[int]string{}, 2, 0, 0, 0, []round4Part{{"fragment-1", "## Итог\n", "", ""}, {"a-1", "## A\n", "", ""}, {"fragment-2", "### Правила\n", "", ""}, {"fragment-3", "- Повтор.\n", "(пользователь 03.02: «книга»)", ""}, {"b-1", "## B\n", "", ""}, {"fragment-4", "### Правила\n", "", ""}, {"fragment-5", "- Повтор.\n", "(пользователь 03.02: «ручка»)", ""}}, "fragment-3", false},
-	{"r2_existing_defect", "## A\n### Same\n- Повтор.\n\n## B\n### Same\n- Повтор.\n", "## B\n### Same\n- Повтор.\n\n## A\n### Same\n- Повтор.\n", map[int]string{2: "книга", 5: "ручка"}, map[int]string{}, 2, 0, 0, 0, []round4Part{{"b-1", "## B\n", "", ""}, {"same-1", "### Same\n", "", ""}, {"fragment-1", "- Повтор.\n\n", "(пользователь 03.02: «книга»)", ""}, {"a-1", "## A\n", "", ""}, {"same-2", "### Same\n", "", ""}, {"fragment-2", "- Повтор.\n", "(пользователь 03.02: «ручка»)", ""}}, "fragment-1", false},
+	{"r2_existing_defect", "## A\n### Same\n- Повтор.\n\n## B\n### Same\n- Повтор.\n", "## B\n### Same\n- Повтор.\n\n## A\n### Same\n- Повтор.\n", map[int]string{2: "книга", 5: "ручка"}, map[int]string{}, 2, 1, 1, 1, nil, "fragment-1", false},
 	{"unique_edit", "- Читай.\n", "- Изучи.\n", map[int]string{0: "книга"}, map[int]string{}, 0, 0, 0, 0, []round4Part{{"fragment-1", "- Изучи.\n", "(пользователь 03.02: «книга»)", ""}}, "fragment-1", false},
 	{"unpaired_1", "- Alpha.\n", "- Beta.\n", map[int]string{0: "книга"}, map[int]string{}, -1, 1, 1, 1, []round4Part{{"alpha-1", "- Alpha.\n", "(пользователь 03.02: «книга»)", ""}}, "", false},
 	{"unpaired_2", "- Alpha.\n- Keep.\n", "- Beta.\n- Keep.\n", map[int]string{0: "книга"}, map[int]string{}, -1, 1, 1, 1, []round4Part{{"alpha-1", "- Alpha.\n", "(пользователь 03.02: «книга»)", ""}, {"keep-1", "- Keep.\n", "", ""}}, "", false},
@@ -140,7 +140,7 @@ func round4RunCase(t *testing.T, tc round4Case) {
 	if got := round4Exit(err); got != tc.refresh {
 		t.Fatalf("refresh code=%d error=%v; want=%d", got, err, tc.refresh)
 	}
-	if tc.refresh != 0 && (!strings.Contains(err.Error(), "refresh would discard a fragment header") || !maps.Equal(before, writerFileHashes(t, codex))) {
+	if tc.refresh != 0 && (!strings.Contains(err.Error(), "refresh refused") && !strings.Contains(err.Error(), "refresh would discard a fragment header") || !maps.Equal(before, writerFileHashes(t, codex))) {
 		t.Fatalf("refusal changed codex or lost diagnostic: %v", err)
 	}
 	_, err = CheckWithWarnings(codex, CheckOptions{})
@@ -150,6 +150,9 @@ func round4RunCase(t *testing.T, tc round4Case) {
 	err = Build(codex, true)
 	if got := round4Exit(err); got != tc.build {
 		t.Errorf("build check=%d error=%v; want=%d", got, err, tc.build)
+	}
+	if tc.refresh != 0 {
+		return
 	}
 	m = mustReadManifest(t, mp)
 	if len(m.parts) != len(tc.parts) {

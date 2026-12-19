@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,40 +19,15 @@ var errAbsorbPermutation = errors.New("absorb refused: full permutation")
 type refreshIndexPermutation struct {
 	newToOld  []int
 	oldOwners []int
+	ambiguous []refreshAmbiguousOrder
+}
+
+type refreshAmbiguousOrder struct {
+	oldOwners []int
 }
 
 func buildRefreshIndexPermutation(oldPlain []byte, newUnits [][]byte, spans []purposeSpan) *refreshIndexPermutation {
 	oldUnits := split(oldPlain)
-	if len(oldUnits) < 2 || len(oldUnits) != len(newUnits) {
-		return nil
-	}
-	positions := make(map[string][]int, len(oldUnits))
-	for i, unit := range oldUnits {
-		key := refreshPermutationUnitKey(unit)
-		positions[key] = append(positions[key], i)
-	}
-	for _, indexes := range positions {
-		if len(indexes) != 1 {
-			return nil
-		}
-	}
-	newToOld := make([]int, len(newUnits))
-	used := make([]bool, len(oldUnits))
-	for i, unit := range newUnits {
-		indexes := positions[refreshPermutationUnitKey(unit)]
-		found := -1
-		for _, oldIndex := range indexes {
-			if !used[oldIndex] {
-				found = oldIndex
-				break
-			}
-		}
-		if found < 0 {
-			return nil
-		}
-		used[found] = true
-		newToOld[i] = found
-	}
 	owners := make([]int, len(oldUnits))
 	line := 0
 	for i, unit := range oldUnits {
@@ -68,7 +44,141 @@ func buildRefreshIndexPermutation(oldPlain []byte, newUnits [][]byte, spans []pu
 		owners[i] = owner
 		line += len(absorbLines(unit))
 	}
-	return &refreshIndexPermutation{newToOld: newToOld, oldOwners: owners}
+
+	permutation := &refreshIndexPermutation{oldOwners: owners}
+	permutation.ambiguous = refreshAmbiguousOrders(oldUnits, newUnits, owners, spans)
+	if len(oldUnits) < 2 || len(oldUnits) != len(newUnits) {
+		if len(permutation.ambiguous) == 0 {
+			return nil
+		}
+		return permutation
+	}
+	positions := make(map[string][]int, len(oldUnits))
+	for i, unit := range oldUnits {
+		key := refreshPermutationUnitKey(unit)
+		positions[key] = append(positions[key], i)
+	}
+	for _, indexes := range positions {
+		if len(indexes) != 1 {
+			if len(permutation.ambiguous) == 0 {
+				return nil
+			}
+			return permutation
+		}
+	}
+	newToOld := make([]int, len(newUnits))
+	used := make([]bool, len(oldUnits))
+	for i, unit := range newUnits {
+		indexes := positions[refreshPermutationUnitKey(unit)]
+		found := -1
+		for _, oldIndex := range indexes {
+			if !used[oldIndex] {
+				found = oldIndex
+				break
+			}
+		}
+		if found < 0 {
+			if len(permutation.ambiguous) == 0 {
+				return nil
+			}
+			return permutation
+		}
+		used[found] = true
+		newToOld[i] = found
+	}
+	permutation.newToOld = newToOld
+	return permutation
+}
+
+// refreshAmbiguousOrders finds repeated body units under distinct heading
+// paths. If their path order changes, positional matching cannot tell which
+// filled fragment header belongs to which repeated body.
+func refreshAmbiguousOrders(oldUnits, newUnits [][]byte, owners []int, spans []purposeSpan) []refreshAmbiguousOrder {
+	oldPaths := refreshUnitHeadingPaths(oldUnits)
+	newPaths := refreshUnitHeadingPaths(newUnits)
+	ownerByBodyPath := make(map[string]map[string]int)
+	oldOrderByBody := make(map[string][]int)
+	for i, unit := range oldUnits {
+		path := oldPaths[i]
+		if path == "" || owners[i] < 0 {
+			continue
+		}
+		body := refreshPermutationUnitKey(unit)
+		leaf := path[strings.LastIndex(path, "\x00")+1:]
+		group := leaf + "\x01" + body
+		if ownerByBodyPath[group] == nil {
+			ownerByBodyPath[group] = make(map[string]int)
+		}
+		if _, exists := ownerByBodyPath[group][path]; !exists {
+			ownerByBodyPath[group][path] = owners[i]
+			oldOrderByBody[group] = append(oldOrderByBody[group], owners[i])
+		}
+	}
+	var result []refreshAmbiguousOrder
+	groups := slices.Sorted(maps.Keys(ownerByBodyPath))
+	for _, group := range groups {
+		pathOwners := ownerByBodyPath[group]
+		if len(pathOwners) < 2 {
+			continue
+		}
+		body := group[strings.Index(group, "\x01")+1:]
+		newOwners := make([]int, 0, len(pathOwners))
+		for i, unit := range newUnits {
+			path := newPaths[i]
+			if path == "" || path[strings.LastIndex(path, "\x00")+1:] != group[:strings.Index(group, "\x01")] || refreshPermutationUnitKey(unit) != body {
+				continue
+			}
+			owner, ok := pathOwners[path]
+			if !ok {
+				newOwners = nil
+				break
+			}
+			newOwners = append(newOwners, owner)
+		}
+		oldOwners := oldOrderByBody[group]
+		if len(newOwners) != len(oldOwners) || slices.Equal(newOwners, oldOwners) {
+			continue
+		}
+		filled := true
+		for _, owner := range oldOwners {
+			if owner < 0 || owner >= len(spans) {
+				filled = false
+				break
+			}
+		}
+		if filled {
+			result = append(result, refreshAmbiguousOrder{oldOwners: oldOwners})
+		}
+	}
+	return result
+}
+
+func refreshUnitHeadingPaths(units [][]byte) []string {
+	paths := make([]string, len(units))
+	type headingPathEntry struct {
+		level int
+		text  string
+	}
+	var stack []headingPathEntry
+	for i, unit := range units {
+		text := strings.TrimSpace(string(bytes.TrimRight(unit, "\r\n")))
+		if heading(text) {
+			level := len(text) - len(strings.TrimLeft(text, "#"))
+			for len(stack) > 0 && stack[len(stack)-1].level >= level {
+				stack = stack[:len(stack)-1]
+			}
+			stack = append(stack, headingPathEntry{level: level, text: text})
+			continue
+		}
+		if len(stack) > 0 {
+			parts := make([]string, len(stack))
+			for j, entry := range stack {
+				parts[j] = entry.text
+			}
+			paths[i] = strings.Join(parts, "\x00")
+		}
+	}
+	return paths
 }
 
 // Leading blank lines belong to the document boundary, not to a unit's
@@ -79,7 +189,13 @@ func refreshPermutationUnitKey(unit []byte) string {
 }
 
 func refreshPermutationRefusal(operation, out string, headers []preservedFragmentHeader, finalMatched []int, permutation *refreshIndexPermutation) error {
-	if permutation == nil || len(permutation.newToOld) != len(finalMatched) {
+	if permutation == nil {
+		return nil
+	}
+	if err := refreshAmbiguousPermutationRefusal(operation, out, headers, permutation.ambiguous); err != nil {
+		return err
+	}
+	if len(permutation.newToOld) != len(finalMatched) {
 		return nil
 	}
 	intendedPositions := make(map[int]map[int]struct{}, len(permutation.newToOld))
@@ -113,6 +229,55 @@ func refreshPermutationRefusal(operation, out string, headers []preservedFragmen
 	if len(moved) == 0 {
 		return nil
 	}
+	return refreshPermutationError(operation, out, moved)
+}
+
+func refreshAmbiguousPermutationRefusal(operation, out string, headers []preservedFragmentHeader, ambiguous []refreshAmbiguousOrder) error {
+	for _, order := range ambiguous {
+		if !refreshOrderHasDistinctHeaders(order, headers) {
+			continue
+		}
+		moved := make([]string, 0, len(order.oldOwners))
+		for _, owner := range order.oldOwners {
+			if owner >= 0 && owner < len(headers) && headers[owner].hasValues {
+				moved = append(moved, headers[owner].id)
+			}
+		}
+		return refreshPermutationError(operation, out, moved)
+	}
+	return nil
+}
+
+func refreshOrderHasDistinctHeaders(order refreshAmbiguousOrder, headers []preservedFragmentHeader) bool {
+	var distinct []string
+	for _, owner := range order.oldOwners {
+		if owner < 0 || owner >= len(headers) || !headers[owner].hasValues {
+			continue
+		}
+		values := refreshHeaderValuesKey(headers[owner].header)
+		if !slices.Contains(distinct, values) {
+			distinct = append(distinct, values)
+		}
+		if len(distinct) == 2 {
+			return true
+		}
+	}
+	return false
+}
+
+func refreshHeaderValuesKey(header []byte) string {
+	var values []string
+	for line := range strings.SplitSeq(string(header), "\n") {
+		key, _, ok := strings.Cut(line, ":")
+		if ok && key == "id" {
+			continue
+		}
+		values = append(values, line)
+	}
+	return strings.Join(values, "\n")
+}
+
+func refreshPermutationError(operation, out string, moved []string) error {
 	refusal := errRefreshPermutation
 	if operation == "absorb" {
 		refusal = errAbsorbPermutation
