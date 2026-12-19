@@ -667,6 +667,7 @@ func subApplyRawEdits(raws map[string][]byte, edits []subRawEdit) error {
 type subWriteItem struct {
 	path    string
 	data    []byte
+	allowed bool
 	old     []byte
 	existed bool
 }
@@ -690,7 +691,7 @@ func subWrite(codex, target, selected string, want []byte, orig, raws map[string
 			return SubResult{}, fmt.Errorf("%s: place fragment in the codex: %w", path, err)
 		}
 		changed[strings.TrimSuffix(filepath.ToSlash(rel), ".md")] = path
-		items = append(items, subWriteItem{path: path, data: raws[path], old: orig[path], existed: true})
+		items = append(items, subWriteItem{path: path, data: raws[path], old: orig[path], existed: true, allowed: true})
 	}
 	plan := subRebuildPlan{codex: codex, selected: selected, want: want, orig: orig, raws: raws, changed: changed}
 	var result SubResult
@@ -717,7 +718,7 @@ func subWrite(codex, target, selected string, want []byte, orig, raws map[string
 	result.Changed = append(result.Changed, fragPaths...)
 	sort.Strings(result.Changed)
 	sort.Strings(result.Shared)
-	if err := subCommit(append(items, outputs...), target, want); err != nil {
+	if err := subCommit(codex, append(items, outputs...), target, want); err != nil {
 		return SubResult{}, err
 	}
 	return result, nil
@@ -782,7 +783,7 @@ func (p subRebuildPlan) rebuild(mp string, m manifest) (subWriteItem, subWriteIt
 	if err != nil {
 		return subWriteItem{}, subWriteItem{}, fmt.Errorf("%s: %w", mp, err)
 	}
-	return subWriteItem{path: mp, data: manifestContent(m, m.links), old: manifestOld, existed: true},
+	return subWriteItem{path: mp, data: manifestContent(m, m.links), old: manifestOld, existed: true, allowed: true},
 		subWriteItem{path: m.out, data: newBuilt, old: current, existed: exists}, nil
 }
 
@@ -812,7 +813,16 @@ func (p subRebuildPlan) currentOutput(mp string, m manifest, oldBuilt []byte) ([
 
 // subCommit writes items in order; on a failed write, or when target does not end up equal to want, it restores every
 // written file.
-func subCommit(items []subWriteItem, target string, want []byte) error {
+func subCommit(codex string, items []subWriteItem, target string, want []byte) error {
+	for _, item := range items {
+		var allowed []string
+		if item.allowed {
+			allowed = []string{item.path}
+		}
+		if err := checkCodexWrite(codex, item.path, allowed...); err != nil {
+			return err
+		}
+	}
 	var written []subWriteItem
 	rollback := func(cause error) error {
 		problems := []error{cause}
@@ -820,7 +830,11 @@ func subCommit(items []subWriteItem, target string, want []byte) error {
 			item := written[i]
 			var err error
 			if item.existed {
-				err = os.WriteFile(item.path, item.old, fileMode)
+				var allowed []string
+				if item.allowed {
+					allowed = []string{item.path}
+				}
+				err = writeCodexFile(codex, item.path, item.old, allowed...)
 			} else {
 				err = os.Remove(item.path)
 			}
@@ -834,7 +848,11 @@ func subCommit(items []subWriteItem, target string, want []byte) error {
 		if err := os.MkdirAll(filepath.Dir(item.path), directoryMode); err != nil {
 			return rollback(fmt.Errorf("%s: create directory: %w", filepath.Dir(item.path), err))
 		}
-		if err := os.WriteFile(item.path, item.data, fileMode); err != nil {
+		var allowed []string
+		if item.allowed {
+			allowed = []string{item.path}
+		}
+		if err := writeCodexFile(codex, item.path, item.data, allowed...); err != nil {
 			return rollback(fmt.Errorf("%s: %w", item.path, err))
 		}
 		written = append(written, item)

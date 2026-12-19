@@ -72,46 +72,75 @@ func QuotesToBasis(codex string, options QuotesToBasisOptions) error {
 	if err != nil {
 		return err
 	}
-	if options.Apply && tree == "" {
-		for _, entry := range selected {
-			if !entry.output {
-				continue
-			}
-			actual, readErr := os.ReadFile(entry.m.out)
-			if readErr != nil {
-				return fmt.Errorf("%s: read output: %w", entry.m.out, readErr)
+	if err := validateQuoteApply(codex, selected, tree, options.Apply); err != nil {
+		return err
+	}
+	var guard *codexWriteGuard
+	if options.Apply || options.Report != "" {
+		guard, err = newCodexWriteGuard(codex)
+		if err != nil {
+			return err
+		}
+	}
+	if options.Apply {
+		if err := preflightQuoteWrites(codex, selected, tree, guard); err != nil {
+			return err
+		}
+	}
+	if options.Report != "" {
+		if err := guard.check(options.Report); err != nil {
+			return err
+		}
+	}
+	report, applyErrors, err := processSelectedQuoteManifests(codex, selected, tree, options.Apply, guard)
+	if err != nil {
+		return err
+	}
+	if err := writeQuotesReportWithGuard(guard, codex, options.Report, report); err != nil {
+		return errors.Join(err, errors.Join(applyErrors...))
+	}
+	return errors.Join(applyErrors...)
+}
+
+func validateQuoteApply(codex string, selected []*selectedManifestUnder, tree string, apply bool) error {
+	if !apply {
+		return nil
+	}
+	for _, entry := range selected {
+		if !entry.output {
+			continue
+		}
+		if tree == "" {
+			actual, err := os.ReadFile(entry.m.out)
+			if err != nil {
+				return fmt.Errorf("%s: read output: %w", entry.m.out, err)
 			}
 			if err := rejectForeignOutput(codex, entry.m.out, actual); err != nil {
 				return err
 			}
 		}
-	}
-	if options.Apply {
-		for _, entry := range selected {
-			if entry.output {
-				if err := validateFragmentHeaders(codex, entry.m.parts); err != nil {
-					return err
-				}
-			}
+		if err := validateFragmentHeaders(codex, entry.m.parts); err != nil {
+			return err
 		}
 	}
-	report := quotesReport{}
+	return nil
+}
+
+func processSelectedQuoteManifests(codex string, selected []*selectedManifestUnder, tree string, apply bool, guard *codexWriteGuard) (quotesReport, []error, error) {
+	var report quotesReport
 	seen := map[string]bool{}
 	var applyErrors []error
 	for _, entry := range selected {
 		if !entry.output {
 			continue
 		}
-		output, moves, skips, e := processQuoteManifest(codex, entry, tree, options.Apply)
-		if e != nil {
+		output, moves, skips, err := processQuoteManifest(codex, entry, tree, apply, guard)
+		if err != nil {
 			var manualErr manualOutputError
-			if !errors.As(e, &manualErr) {
-				return e
+			if !errors.As(err, &manualErr) {
+				return quotesReport{}, nil, err
 			}
-			report.Outputs = append(report.Outputs, output)
-			report.Untouched = append(report.Untouched, skips...)
-			applyErrors = append(applyErrors, e)
-			continue
+			applyErrors = append(applyErrors, err)
 		}
 		report.Outputs = append(report.Outputs, output)
 		report.Untouched = append(report.Untouched, skips...)
@@ -122,10 +151,38 @@ func QuotesToBasis(codex string, options QuotesToBasisOptions) error {
 			}
 		}
 	}
-	if err := writeQuotesReport(options.Report, report); err != nil {
-		return errors.Join(err, errors.Join(applyErrors...))
+	return report, applyErrors, nil
+}
+
+func preflightQuoteWrites(codex string, selected []*selectedManifestUnder, tree string, guard *codexWriteGuard) error {
+	for _, entry := range selected {
+		if !entry.output {
+			continue
+		}
+		_, moves, _, err := processQuoteManifest(codex, entry, tree, false, nil)
+		if err != nil {
+			return err
+		}
+		if len(moves) == 0 {
+			continue
+		}
+		for _, move := range moves {
+			if err := guard.check(move.fragmentPath, move.fragmentPath); err != nil {
+				return err
+			}
+		}
+		if err := guard.check(entry.path, entry.path); err != nil {
+			return err
+		}
+		out := entry.m.out
+		if tree != "" {
+			out = outputInTree(tree, entry.rel, entry.m.out)
+		}
+		if err := guard.check(out); err != nil {
+			return err
+		}
 	}
-	return errors.Join(applyErrors...)
+	return nil
 }
 
 func selectQuoteManifests(codex string, options QuotesToBasisOptions) ([]*selectedManifestUnder, string, error) {
@@ -182,7 +239,7 @@ func selectQuoteManifests(codex string, options QuotesToBasisOptions) ([]*select
 	return selected, tree, nil
 }
 
-func processQuoteManifest(codex string, entry *selectedManifestUnder, tree string, apply bool) (quoteOutput, []quoteMove, []quoteSkip, error) {
+func processQuoteManifest(codex string, entry *selectedManifestUnder, tree string, apply bool, guard *codexWriteGuard) (quoteOutput, []quoteMove, []quoteSkip, error) {
 	m := entry.m
 	purposeEnabled, err := diskPurposeSetting(codex)
 	if err != nil {
@@ -233,39 +290,50 @@ func processQuoteManifest(codex string, entry *selectedManifestUnder, tree strin
 	}
 	result := quoteOutput{Output: out, BytesBefore: len(before), BytesAfter: len(built)}
 	if apply && len(moves) > 0 {
+		for _, move := range moves {
+			if err := guard.check(move.fragmentPath, move.fragmentPath); err != nil {
+				return quoteOutput{}, nil, skips, err
+			}
+		}
+		if err := guard.check(entry.path, entry.path); err != nil {
+			return quoteOutput{}, nil, skips, err
+		}
+		if err := guard.check(out); err != nil {
+			return quoteOutput{}, nil, skips, err
+		}
 		if sha(before) != m.builtHash {
 			result.Reason = "output differs from manifest built_sha256; fragments, manifest and output left unchanged"
 			return result, nil, skips, manualOutputError{output: out}
 		}
-		if err := applyQuoteMoves(entry, moves, built, out); err != nil {
+		if err := applyQuoteMoves(guard, entry, moves, built, out); err != nil {
 			return quoteOutput{}, nil, skips, err
 		}
 	}
 	return result, moves, skips, nil
 }
 
-func applyQuoteMoves(entry *selectedManifestUnder, moves []quoteMove, built []byte, output string) error {
+func applyQuoteMoves(guard *codexWriteGuard, entry *selectedManifestUnder, moves []quoteMove, built []byte, output string) error {
 	m := entry.m
 	for _, move := range moves {
-		if err := os.WriteFile(move.fragmentPath, move.updated, fileMode); err != nil {
+		if err := writeCodexFileWithGuard(guard, filepath.Dir(filepath.Dir(entry.path)), move.fragmentPath, move.updated, move.fragmentPath); err != nil {
 			return fmt.Errorf("%s: write fragment: %w", move.fragmentPath, err)
 		}
 		m.fragmentHashes[move.fragmentID] = sha(move.updated)
 	}
 	m.builtHash = sha(built)
-	if err := writeManifest(entry.path, m, m.links); err != nil {
+	if err := writeManifestWithGuard(guard, entry.path, m, m.links); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(output), directoryMode); err != nil {
 		return fmt.Errorf("%s: create output directory: %w", output, err)
 	}
-	if err := os.WriteFile(output, built, fileMode); err != nil {
+	if err := writeCodexFileWithGuard(guard, filepath.Dir(filepath.Dir(entry.path)), output, built); err != nil {
 		return fmt.Errorf("%s: write output: %w", output, err)
 	}
 	return nil
 }
 
-func writeQuotesReport(path string, report quotesReport) error {
+func writeQuotesReportWithGuard(guard *codexWriteGuard, codex, path string, report quotesReport) error {
 	sort.Slice(report.Untouched, func(i, j int) bool {
 		if report.Untouched[i].Fragment == report.Untouched[j].Fragment {
 			return report.Untouched[i].Text < report.Untouched[j].Text
@@ -280,7 +348,7 @@ func writeQuotesReport(path string, report quotesReport) error {
 	if err := os.MkdirAll(filepath.Dir(path), directoryMode); err != nil {
 		return fmt.Errorf("create report directory: %w", err)
 	}
-	if err := os.WriteFile(path, data, fileMode); err != nil {
+	if err := writeCodexFileWithGuard(guard, codex, path, data); err != nil {
 		return fmt.Errorf("%s: write report: %w", path, err)
 	}
 	return nil

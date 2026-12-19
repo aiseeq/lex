@@ -282,7 +282,7 @@ func writeLostCodeLinks(codex string, lost []lostCodeLink) error {
 	if err != nil {
 		return fmt.Errorf("encode lost code links: %w", err)
 	}
-	return os.WriteFile(lostCodePath(codex), append(b, '\n'), fileMode)
+	return writeCodexFile(codex, lostCodePath(codex), append(b, '\n'))
 }
 
 // CodeDebt lists mismatches and links whose fragments disappeared.
@@ -445,7 +445,15 @@ func writeCodeConfirmation(codex, path, rel string, updated []byte) error {
 			changes = append(changes, change{mp, m})
 		}
 	}
-	if err := os.WriteFile(path, updated, fileMode); err != nil {
+	if err := checkCodexWrite(codex, path, path); err != nil {
+		return fmt.Errorf("write fragment %s: %w", path, err)
+	}
+	for _, c := range changes {
+		if err := checkCodexWrite(codex, c.path, c.path); err != nil {
+			return fmt.Errorf("write manifest %s: %w", c.path, err)
+		}
+	}
+	if err := writeCodexFile(codex, path, updated, path); err != nil {
 		return fmt.Errorf("write fragment %s: %w", path, err)
 	}
 	for _, c := range changes {

@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -515,6 +516,9 @@ func importDataWithLinks(codex, abs, rel string, data []byte, refresh bool, link
 	if units == nil {
 		units = split(data)
 	}
+	if err := checkCodexWrite(codex, manifestPath, manifestPath); err != nil {
+		return err
+	}
 	parts, hashes, orphanCandidates, err := writeFragmentsForImport(codex, topic, units, preservedHeaders, primaryImport)
 	if err != nil {
 		return err
@@ -825,6 +829,12 @@ func writeImportedFragments(codex, topic string, units [][]byte, preservedHeader
 			return nil, nil, err
 		}
 	}
+	for _, id := range ids {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		if err := checkCodexWrite(codex, path, path); err != nil {
+			return nil, nil, err
+		}
+	}
 	for i, u := range units {
 		id := ids[i]
 		parts = append(parts, id)
@@ -846,7 +856,7 @@ func writeImportedFragments(codex, topic string, units [][]byte, preservedHeader
 			continue
 		}
 		if readErr != nil || !bytes.Equal(existing, body) {
-			if err := os.WriteFile(path, body, fileMode); err != nil {
+			if err := writeCodexFile(codex, path, body, path); err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", path, err)
 			}
 		}
@@ -1016,7 +1026,11 @@ func fragmentHeaderHasValues(header []byte) bool {
 }
 
 func writeManifest(manifestPath string, m manifest, links []outputLink) error {
-	if err := os.WriteFile(manifestPath, manifestContent(m, links), fileMode); err != nil {
+	return writeManifestWithGuard(nil, manifestPath, m, links)
+}
+
+func writeManifestWithGuard(guard *codexWriteGuard, manifestPath string, m manifest, links []outputLink) error {
+	if err := writeCodexFileWithGuard(guard, filepath.Dir(filepath.Dir(manifestPath)), manifestPath, manifestContent(m, links), manifestPath); err != nil {
 		return fmt.Errorf("%s: %w", manifestPath, err)
 	}
 	return nil
@@ -1094,6 +1108,7 @@ type BuildOptions struct {
 	Check, Force   bool
 	Output         string
 	WrittenOutputs *[]string
+	writeGuard     *codexWriteGuard
 }
 type BuildCheckOptionsValue struct {
 	NoHeader bool
@@ -1193,8 +1208,33 @@ func buildWithCanonicalCodex(codex string, options BuildOptions) error {
 			return err
 		}
 	}
+	var createdLinks []string
+	var createdDirs []string
+	if !options.Check {
+		for _, path := range paths {
+			m, err := catalog.read(path)
+			if err != nil {
+				return err
+			}
+			for _, link := range m.links {
+				if _, err := os.Lstat(link.path); os.IsNotExist(err) {
+					createdLinks = append(createdLinks, link.path)
+					createdDirs = append(createdDirs, missingParentDirs(link.path)...)
+				} else if err != nil {
+					return fmt.Errorf("%s: inspect symlink: %w", link.path, err)
+				}
+			}
+		}
+	}
 	if err := prepareBuildLinks(catalog, paths, options.Check); err != nil {
 		return err
+	}
+	if !options.Check {
+		guard, err := preflightBuildWrites(codex, catalog, paths, createdLinks, createdDirs)
+		if err != nil {
+			return err
+		}
+		options.writeGuard = guard
 	}
 	differences, manualEdits, err := buildManifests(codex, paths, options)
 	if err != nil {
@@ -1208,6 +1248,60 @@ func buildWithCanonicalCodex(codex string, options BuildOptions) error {
 		return errors.New(strings.Join(differences, "\n"))
 	}
 	return nil
+}
+
+func preflightBuildWrites(codex string, catalog *manifestCatalog, paths, createdLinks, createdDirs []string) (*codexWriteGuard, error) {
+	guard, err := newCodexWriteGuard(codex)
+	if err != nil {
+		return nil, errors.Join(err, cleanupCreatedBuildPaths(createdLinks, createdDirs))
+	}
+	for _, path := range paths {
+		m, err := catalog.read(path)
+		if err == nil {
+			err = guard.check(m.out)
+		}
+		if err == nil {
+			err = guard.check(path, path)
+		}
+		if err != nil {
+			return nil, errors.Join(err, cleanupCreatedBuildPaths(createdLinks, createdDirs))
+		}
+	}
+	return guard, nil
+}
+
+func removeCreatedBuildLinks(paths []string) error {
+	var errs []error
+	for i := len(paths) - 1; i >= 0; i-- {
+		if err := os.Remove(paths[i]); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("%s: remove created symlink: %w", paths[i], err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func cleanupCreatedBuildPaths(links, dirs []string) error {
+	err := removeCreatedBuildLinks(links)
+	for i := range dirs {
+		if removeErr := os.Remove(dirs[i]); removeErr != nil && !os.IsNotExist(removeErr) && !errors.Is(removeErr, syscall.ENOTEMPTY) {
+			err = errors.Join(err, fmt.Errorf("%s: remove created directory: %w", dirs[i], removeErr))
+		}
+	}
+	return err
+}
+
+func missingParentDirs(path string) []string {
+	var dirs []string
+	for parent := filepath.Dir(path); ; parent = filepath.Dir(parent) {
+		if _, err := os.Stat(parent); err == nil {
+			break
+		}
+		dirs = append(dirs, parent)
+		if filepath.Dir(parent) == parent {
+			break
+		}
+	}
+	return dirs
 }
 
 // selectBuildOutput returns the catalog's manifest paths, or only the one that builds output when output is set.
@@ -1450,11 +1544,11 @@ func buildManifest(codex, path string, options BuildOptions) (string, error) {
 	if e = os.MkdirAll(filepath.Dir(m.out), directoryMode); e != nil {
 		return "", fmt.Errorf("%s: create output directory: %w", m.out, e)
 	}
-	if e = os.WriteFile(m.out, out, fileMode); e != nil {
+	if e = writeCodexFileWithGuard(options.writeGuard, codex, m.out, out); e != nil {
 		return "", fmt.Errorf("%s: %w", m.out, e)
 	}
 	recordWrittenOutput(options, m.out)
-	if e = updateManifestField(path, "built_sha256", sha(out)); e != nil {
+	if e = updateManifestFieldWithGuard(options.writeGuard, path, "built_sha256", sha(out)); e != nil {
 		return "", fmt.Errorf("%s: update manifest: %w", path, e)
 	}
 	if warnSnapshot != nil {
@@ -1861,6 +1955,10 @@ func outputHasManualEdits(readErr error, actual, want []byte, m manifest, path s
 }
 
 func updateManifestField(path, key, value string) error {
+	return updateManifestFieldWithGuard(nil, path, key, value)
+}
+
+func updateManifestFieldWithGuard(guard *codexWriteGuard, path, key, value string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("%s: read manifest: %w", path, err)
@@ -1880,7 +1978,7 @@ func updateManifestField(path, key, value string) error {
 		}
 		lines = append(lines[:idx], append([]string{key + ": " + value + "\n"}, lines[idx:]...)...)
 	}
-	return os.WriteFile(path, []byte(strings.Join(lines, "")), fileMode)
+	return writeCodexFileWithGuard(guard, filepath.Dir(filepath.Dir(path)), path, []byte(strings.Join(lines, "")), path)
 }
 
 func setManifestHeader(codex, key string, enabled bool) error {
@@ -2191,7 +2289,7 @@ func restoreDeletedHeader(manifestPath string, m manifest, fileBytes, body []byt
 	if info, err := os.Lstat(m.out); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s: refusing to write through symlink", m.out)
 	}
-	if err := os.WriteFile(m.out, full, fileMode); err != nil {
+	if err := writeCodexFile(filepath.Dir(filepath.Dir(manifestPath)), m.out, full); err != nil {
 		return fmt.Errorf("%s: %w", m.out, err)
 	}
 	if err := updateManifestField(manifestPath, "built_sha256", sha(full)); err != nil {
@@ -2452,7 +2550,7 @@ type absorbPlan struct {
 }
 
 func planAbsorbEdits(codex, selected string, m manifest, bounds [][2]int, oldLines, newLines [][]byte, hunks []lineHunk, fileBytes []byte, options AbsorbOptions, printedPurpose bool, catalog *manifestCatalog) ([]preparedFragmentEdit, []int, map[int][]lineHunk, error) {
-	owners, deltas, additions, err := assignAbsorbHunks(bounds, m.parts, oldLines, newLines, hunks, options.DraftDir, manifestKey(selected), m.out, fileBytes)
+	owners, deltas, additions, err := assignAbsorbHunks(codex, bounds, m.parts, oldLines, newLines, hunks, options.DraftDir, manifestKey(selected), m.out, fileBytes)
 	if err != nil {
 		if absorbBoundaryConflict(err) {
 			if advice, ok, adviceErr := sharedDropAdvice(m.out, m.parts, bounds, oldLines, newLines, catalog); adviceErr != nil {
@@ -2573,6 +2671,28 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 	if err := verifyAbsorbPlan(codex, plan, actual, options.DraftDir, manifestKey(selected), m.out, fileBytes); err != nil {
 		return err
 	}
+	for _, edit := range plan.edits {
+		if len(edit.updated) > len(fragmentHeader(edit.updated)) {
+			if err := checkCodexWrite(codex, edit.path, edit.path); err != nil {
+				return err
+			}
+		}
+	}
+	for _, fragments := range plan.fragments {
+		for _, fragment := range fragments {
+			if err := checkCodexWrite(codex, fragment.path, fragment.path); err != nil {
+				return err
+			}
+		}
+	}
+	if err := checkCodexWrite(codex, selected, selected); err != nil {
+		return err
+	}
+	if len(lost) > 0 {
+		if err := checkCodexWrite(codex, lostCodePath(codex)); err != nil {
+			return err
+		}
+	}
 	for _, old := range lost {
 		if err := saveLostCodeLinks(codex, old); err != nil {
 			return err
@@ -2663,7 +2783,7 @@ func verifyAbsorbPlan(codex string, plan absorbPlan, actual []byte, draftDir, ke
 	}
 	line, fileLine, rebuiltLine := firstDiff(actual, rebuilt)
 	reason := fmt.Sprintf("absorbed fragments would not rebuild this file: first differing line %d: file %q, rebuilt %q", line, trunc(fileLine), trunc(rebuiltLine))
-	return writeAbsorbDraft(draftDir, key, output, fileBytes, reason)
+	return writeAbsorbDraft(codex, draftDir, key, output, fileBytes, reason)
 }
 
 func writeAbsorbPlan(selected string, plan absorbPlan, catalog *manifestCatalog) error {
@@ -2675,7 +2795,7 @@ func writeAbsorbPlan(selected string, plan absorbPlan, catalog *manifestCatalog)
 		if len(body) == 0 {
 			continue
 		}
-		if err := os.WriteFile(edit.path, edit.updated, fileMode); err != nil {
+		if err := writeCodexFile(filepath.Dir(filepath.Dir(selected)), edit.path, edit.updated, edit.path); err != nil {
 			return fmt.Errorf("%s: write fragment: %w", edit.path, err)
 		}
 	}
@@ -2684,7 +2804,7 @@ func writeAbsorbPlan(selected string, plan absorbPlan, catalog *manifestCatalog)
 			if err := os.MkdirAll(filepath.Dir(fragment.path), directoryMode); err != nil {
 				return fmt.Errorf("%s: create fragment directory: %w", filepath.Dir(fragment.path), err)
 			}
-			if err := os.WriteFile(fragment.path, fragment.raw, fileMode); err != nil {
+			if err := writeCodexFile(filepath.Dir(filepath.Dir(selected)), fragment.path, fragment.raw, fragment.path); err != nil {
 				return fmt.Errorf("%s: write new fragment: %w", fragment.path, err)
 			}
 		}
@@ -2871,7 +2991,7 @@ func joinsBlankInsertion(bounds [][2]int, oldLines, newLines [][]byte, first, se
 	return false
 }
 
-func assignAbsorbHunks(bounds [][2]int, parts []string, oldLines, newLines [][]byte, hunks []lineHunk, draftDir, key, output string, fileBytes []byte) ([]int, []int, map[int][]lineHunk, error) {
+func assignAbsorbHunks(codex string, bounds [][2]int, parts []string, oldLines, newLines [][]byte, hunks []lineHunk, draftDir, key, output string, fileBytes []byte) ([]int, []int, map[int][]lineHunk, error) {
 	hunks = mergeTextWithBlankInsertions(bounds, oldLines, newLines, hunks)
 	owners := make([]int, 0, len(hunks))
 	deltas := make([]int, len(parts))
@@ -2879,7 +2999,7 @@ func assignAbsorbHunks(bounds [][2]int, parts []string, oldLines, newLines [][]b
 	for _, hunk := range hunks {
 		assignment, ok := assignAbsorbHunk(bounds, oldLines, newLines, hunk)
 		if !ok {
-			return nil, nil, nil, writeAbsorbDraft(draftDir, key, output, fileBytes, "boundary conflict")
+			return nil, nil, nil, writeAbsorbDraft(codex, draftDir, key, output, fileBytes, "boundary conflict")
 		}
 		for _, owner := range assignment.owners {
 			owners = appendUniqueInt(owners, owner)
@@ -3937,7 +4057,7 @@ func sharedOutputEdits(codex string, m manifest, actual []byte, sharedParts map[
 	for i, span := range layout.spans {
 		bounds[i] = [2]int{span.start, span.end}
 	}
-	owners, _, _, err := assignAbsorbHunks(bounds, m.parts, oldLines, newLines, hunks, "", manifestKey(m.out), m.out, actual)
+	owners, _, _, err := assignAbsorbHunks(codex, bounds, m.parts, oldLines, newLines, hunks, "", manifestKey(m.out), m.out, actual)
 	if err != nil {
 		return false, false, err
 	}
@@ -4062,7 +4182,7 @@ func (e *absorbDraftError) Error() string {
 	return message + "; draft saved to " + e.path
 }
 
-func writeAbsorbDraft(dir, key, output string, data []byte, reason string) error {
+func writeAbsorbDraft(codex, dir, key, output string, data []byte, reason string) error {
 	if dir == "" {
 		return &absorbDraftError{output: output, reason: reason, draftDirMissing: true}
 	}
@@ -4071,7 +4191,7 @@ func writeAbsorbDraft(dir, key, output string, data []byte, reason string) error
 	}
 	name := manifestKey(key) + "-" + time.Now().UTC().Format("20060102T150405.000000000Z") + ".md"
 	p := filepath.Join(dir, "drafts", name)
-	if err := os.WriteFile(p, data, fileMode); err != nil {
+	if err := writeCodexFile(codex, p, data); err != nil {
 		return fmt.Errorf("%s: write draft: %w", p, err)
 	}
 	return &absorbDraftError{output: output, reason: reason, path: p}

@@ -120,6 +120,22 @@ func TestAbsorbWithSymlinkedFragmentDirectory(t *testing.T) {
 	}
 }
 
+func TestAbsorbEditedFragmentThroughSymlinkedFrag(t *testing.T) {
+	root, codex, output := quoteFixture(t, "- Правило первое\n- Правило второе\n")
+	frag := filepath.Join(codex, "frag")
+	store := filepath.Join(root, "store")
+	if err := os.Rename(frag, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, frag); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, output, []byte("- Правило ПЕРВОЕ\n- Правило второе\n"))
+	if err := Absorb(codex, output, AbsorbOptions{}); err != nil {
+		t.Fatalf("absorb through frag symlink: %v", err)
+	}
+}
+
 func TestRefreshFindsOverrideThroughSymlinkedFrag(t *testing.T) {
 	codex, rules, _, target, _ := overrideFixture(t)
 	root := filepath.Dir(codex)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -9,12 +10,26 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/aiseeq/lex/internal/lex"
 )
+
+func runWriteAliasCommand(args []string) error {
+	binary := os.Getenv("LEX_TEST_BINARY")
+	if binary == "" {
+		return run(args)
+	}
+	cmd := exec.Command(binary, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
+	}
+	return nil
+}
 
 func captureRun(t *testing.T, args ...string) (string, error) {
 	t.Helper()
@@ -1217,4 +1232,429 @@ func TestGuideSaysRefsOnlyPrintsNoRuleSummary(t *testing.T) {
 	if !ok || !strings.Contains(checkHelp.description, "ссылках по положению") {
 		t.Fatalf("check help = %q, want positional reference warning", checkHelp.description)
 	}
+}
+
+func TestQuotesReportRejectsAliasedMissingTargetsBeforeWriting(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		for _, dangling := range []bool{false, true} {
+			name := fmt.Sprintf("apply=%t/dangling=%t", apply, dangling)
+			t.Run(name, func(t *testing.T) {
+				root := t.TempDir()
+				codex := filepath.Join(root, "codex")
+				source := filepath.Join(root, "rules.md")
+				if err := os.WriteFile(source, []byte("- Правило (пользователь 03.02: «пример»).\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := lex.ImportWithOptions(codex, source, lex.ImportOptions{Home: root}); err != nil {
+					t.Fatal(err)
+				}
+				report := filepath.Join(root, "rep.json")
+				if dangling {
+					if err := os.Symlink(filepath.Join(codex, "frag", "rules.md", "gone.md"), report); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					link := filepath.Join(root, "L")
+					if err := os.Symlink(filepath.Join(codex, "frag", "rules.md"), link); err != nil {
+						t.Fatal(err)
+					}
+					report = link + string(filepath.Separator) + ".." + string(filepath.Separator) + "q.md"
+				}
+				before := writeAliasTree(t, root)
+				args := []string{"quotes-to-basis", "--codex", codex, "--report", report}
+				if apply {
+					args = append(args, "--apply")
+				}
+				if err := runWriteAliasCommand(args); err == nil {
+					t.Fatal("command unexpectedly succeeded")
+				}
+				if after := writeAliasTree(t, root); !reflect.DeepEqual(before, after) {
+					t.Fatal("codex or output files changed on refusal")
+				}
+			})
+		}
+	}
+}
+
+func TestQuotesReportAllowsDanglingExternalSymlink(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		apply    bool
+		absolute bool
+	}{
+		{name: "absolute report", absolute: true},
+		{name: "relative report"},
+		{name: "absolute apply", apply: true, absolute: true},
+		{name: "relative apply", apply: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			codex := filepath.Join(root, "codex")
+			source := filepath.Join(root, "rules.md")
+			if err := os.WriteFile(source, []byte("- Правило (пользователь 03.02: «пример»).\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := lex.ImportWithOptions(codex, source, lex.ImportOptions{Home: root}); err != nil {
+				t.Fatal(err)
+			}
+			external := filepath.Join(root, "ext")
+			if err := os.MkdirAll(external, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(root, "rep.json")
+			to := filepath.Join(external, "report.json")
+			if !tc.absolute {
+				to = filepath.Join("ext", "report.json")
+			}
+			if err := os.Symlink(to, link); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"quotes-to-basis", "--codex", codex, "--report", link}
+			if tc.apply {
+				args = append(args, "--apply")
+			}
+			if err := runWriteAliasCommand(args); err != nil {
+				t.Fatalf("external dangling report symlink refused: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(external, "report.json")); err != nil {
+				t.Fatalf("report was not written through external symlink: %v", err)
+			}
+		})
+	}
+}
+
+func TestQuotesReportRejectsDanglingFragmentSymlink(t *testing.T) {
+	root := t.TempDir()
+	codex := filepath.Join(root, "codex")
+	source := filepath.Join(root, "rules.md")
+	if err := os.WriteFile(source, []byte("- Rule (пользователь 03.02: «пример»).\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := lex.ImportWithOptions(codex, source, lex.ImportOptions{Home: root}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "rep.json")
+	destination := filepath.Join(codex, "frag", "rules.md", "missing.json")
+	if err := os.Symlink(destination, link); err != nil {
+		t.Fatal(err)
+	}
+	before := writeAliasTree(t, root)
+	if err := runWriteAliasCommand([]string{"quotes-to-basis", "--codex", codex, "--report", link}); err == nil {
+		t.Fatal("report through dangling fragment symlink unexpectedly succeeded")
+	}
+	if after := writeAliasTree(t, root); !reflect.DeepEqual(before, after) {
+		t.Fatal("codex or output files changed on refusal")
+	}
+}
+
+func TestBuildRejectsMissingOutputAliasedThroughDotDot(t *testing.T) {
+	root := t.TempDir()
+	codex := filepath.Join(root, "codex")
+	source := filepath.Join(root, "rules.md")
+	if err := os.WriteFile(source, []byte("- Rule\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := lex.ImportWithOptions(codex, source, lex.ImportOptions{Home: root}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "L")
+	if err := os.Symlink(filepath.Join(codex, "frag", "rules.md"), link); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(codex, "manifest", "rules.md.yaml")
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = regexp.MustCompile("(?m)^out: .*\\n").ReplaceAll(data, []byte("out: \""+link+string(filepath.Separator)+".."+string(filepath.Separator)+"new.md\"\n"))
+	if err := os.WriteFile(manifest, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := writeAliasTree(t, root)
+
+	if err := runWriteAliasCommand([]string{"build", "--codex", codex}); err == nil {
+		t.Fatal("build unexpectedly succeeded")
+	}
+	if after := writeAliasTree(t, root); !reflect.DeepEqual(before, after) {
+		t.Fatal("codex or output files changed on refusal")
+	}
+}
+
+func TestWriteCommandsRejectExistingFragmentAliases(t *testing.T) {
+	for _, probe := range []struct {
+		name  string
+		setup func(*testing.T, string, string, string) []string
+	}{
+		{name: "quotes direct", setup: func(t *testing.T, root, codex, fragment string) []string {
+			return []string{"quotes-to-basis", "--codex", codex, "--report", fragment}
+		}},
+		{name: "quotes hard link", setup: func(t *testing.T, root, codex, fragment string) []string {
+			link := filepath.Join(root, "rep.json")
+			if err := os.Link(fragment, link); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"quotes-to-basis", "--codex", codex, "--report", link}
+		}},
+		{name: "quotes symlink", setup: func(t *testing.T, root, codex, fragment string) []string {
+			link := filepath.Join(root, "rep.json")
+			if err := os.Symlink(fragment, link); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"quotes-to-basis", "--codex", codex, "--report", link}
+		}},
+		{name: "quotes symlink dot dot", setup: func(t *testing.T, root, codex, fragment string) []string {
+			if err := os.Symlink(filepath.Join(codex, "frag", "rules.md"), filepath.Join(root, "foo")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("foo/../rules.md/title-1.md", filepath.Join(root, "rep.json")); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"quotes-to-basis", "--codex", codex, "--report", filepath.Join(root, "rep.json")}
+		}},
+		{name: "quotes apply symlink", setup: func(t *testing.T, root, codex, fragment string) []string {
+			link := filepath.Join(root, "rep.json")
+			if err := os.Symlink(fragment, link); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"quotes-to-basis", "--codex", codex, "--apply", "--report", link}
+		}},
+		{name: "build output", setup: func(t *testing.T, root, codex, fragment string) []string {
+			manifest := filepath.Join(codex, "manifest", "rules.md.yaml")
+			data, err := os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = regexp.MustCompile("(?m)^out: .*\n").ReplaceAll(data, []byte("out: \""+fragment+"\"\n"))
+			if err := os.WriteFile(manifest, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"build", "--codex", codex, "--force", fragment}
+		}},
+		{name: "build created link output", setup: func(t *testing.T, root, codex, fragment string) []string {
+			manifest := filepath.Join(codex, "manifest", "rules.md.yaml")
+			data, err := os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(root, "d")
+			entry := []byte("links:\n  - path: \"" + link + "\"\n    target: \"" + filepath.Join(codex, "frag", "rules.md") + "\"\n")
+			data = regexp.MustCompile("(?m)^out: .*\n").ReplaceAll(data, []byte("out: \""+filepath.Join(link, "title-1.md")+"\"\n"))
+			data = bytes.Replace(data, []byte("parts:\n"), append(entry, []byte("parts:\n")...), 1)
+			if err := os.WriteFile(manifest, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"build", "--codex", codex, "--force", filepath.Join(link, "title-1.md")}
+		}},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			root := t.TempDir()
+			codex := filepath.Join(root, "codex")
+			source := filepath.Join(root, "rules.md")
+			if err := os.WriteFile(source, []byte("# Title\n\n- rule one\n- rule two (пользователь 03.02: «пример»)\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := lex.ImportWithOptions(codex, source, lex.ImportOptions{Home: root}); err != nil {
+				t.Fatal(err)
+			}
+			fragment := filepath.Join(codex, "frag", "rules.md", "title-1.md")
+			args := probe.setup(t, root, codex, fragment)
+			before := writeAliasTree(t, root)
+			err := runWriteAliasCommand(args)
+			after := writeAliasTree(t, root)
+			if err == nil {
+				if reflect.DeepEqual(before, after) {
+					t.Fatal("command unexpectedly succeeded without changing files")
+				}
+				t.Fatal("command unexpectedly succeeded and changed codex/output files")
+			}
+			if !reflect.DeepEqual(before, after) {
+				t.Fatalf("codex or output files changed on refusal: %v", err)
+			}
+
+		})
+	}
+}
+
+func TestBuildRefusalRemovesCreatedLinkDirectories(t *testing.T) {
+	root := t.TempDir()
+	codex := filepath.Join(root, "codex")
+	source := filepath.Join(root, "rules.md")
+	if err := os.WriteFile(source, []byte("- Rule\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := lex.ImportWithOptions(codex, source, lex.ImportOptions{Home: root}); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(codex, "manifest", "rules.md.yaml")
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "nested", "d")
+	output := filepath.Join(link, "new.md")
+	links := "links:\n  - path: \"" + link + "\"\n    target: \"" + filepath.Join(codex, "frag") + "\"\n"
+	data = regexp.MustCompile("(?m)^out: .*\\n").ReplaceAll(data, []byte("out: \""+output+"\"\n"))
+	data = bytes.Replace(data, []byte("header: false\n"), []byte("header: false\n"+links), 1)
+	if err := os.WriteFile(manifest, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWriteAliasCommand([]string{"build", "--codex", codex, output}); err == nil {
+		t.Fatal("build unexpectedly succeeded")
+	}
+	if _, err := os.Lstat(filepath.Dir(link)); !os.IsNotExist(err) {
+		t.Fatalf("build left generated parent directory behind: %v", err)
+	}
+}
+
+func TestSubRejectsMissingOutputAliasedThroughDotDot(t *testing.T) {
+	root := t.TempDir()
+	codex := filepath.Join(root, "codex")
+	source := filepath.Join(root, "rules.md")
+	if err := os.WriteFile(source, []byte("# Title\n\n- rule one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := lex.ImportWithOptions(codex, source, lex.ImportOptions{Home: root}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "L")
+	if err := os.Symlink(filepath.Join(codex, "frag", "rules.md"), link); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(codex, "manifest", "other.yaml")
+	manifestData := "out: \"" + link + string(filepath.Separator) + ".." + string(filepath.Separator) + "new.md\"\nsource_sha256: x\nbuilt_sha256: x\nheader: false\nparts:\n  - \"rules.md/title-1\"\nfragment_sha256:\n  \"rules.md/title-1\": x\n"
+	if err := os.WriteFile(manifest, []byte(manifestData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := writeAliasTree(t, root)
+	if err := runWriteAliasCommand([]string{"sub", "--codex", codex, "# Title", "# Title2", filepath.Join(root, "rules.md")}); err == nil {
+		t.Fatal("sub unexpectedly succeeded")
+	}
+	if after := writeAliasTree(t, root); !reflect.DeepEqual(before, after) {
+		t.Fatal("codex or output files changed on refusal")
+	}
+}
+
+func TestAbsorbRejectsHardlinkBetweenFragments(t *testing.T) {
+	root := t.TempDir()
+	codex := filepath.Join(root, "codex")
+	rules := filepath.Join(root, "rules.md")
+	rules2 := filepath.Join(root, "rules2.md")
+	if err := os.WriteFile(rules, []byte("# Rules\n\n- rule one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rules2, []byte("# Other\n\n- other one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{rules, rules2} {
+		if err := lex.ImportWithOptions(codex, source, lex.ImportOptions{Home: root}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstDir := filepath.Join(codex, "frag", "rules.md")
+	secondDir := filepath.Join(codex, "frag", "rules2.md")
+	firstEntries, err := os.ReadDir(firstDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondEntries, err := os.ReadDir(secondDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(firstEntries) < 2 || len(secondEntries) < 2 {
+		t.Fatalf("unexpected fragment entries: %v / %v", firstEntries, secondEntries)
+	}
+	first := filepath.Join(firstDir, firstEntries[0].Name())
+	second := filepath.Join(secondDir, secondEntries[0].Name())
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(first, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rules, []byte("# Rules\n\n- rule one changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := writeAliasTree(t, root)
+	if err := runWriteAliasCommand([]string{"absorb", "--codex", codex, rules}); err == nil {
+		t.Fatal("absorb unexpectedly wrote through a hardlink to another fragment")
+	}
+	if after := writeAliasTree(t, root); !reflect.DeepEqual(before, after) {
+		t.Fatal("codex or output files changed on refusal")
+	}
+}
+
+func TestAbsorbEditedFragmentThroughSymlinkedFragCLI(t *testing.T) {
+	root := t.TempDir()
+	codex := filepath.Join(root, "codex")
+	source := filepath.Join(root, "rules.md")
+	if err := os.WriteFile(source, []byte("# Rules\n\n- rule one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := lex.ImportWithOptions(codex, source, lex.ImportOptions{Home: root}); err != nil {
+		t.Fatal(err)
+	}
+	frag := filepath.Join(codex, "frag")
+	store := filepath.Join(root, "store")
+	if err := os.Rename(frag, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, frag); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("# Rules\n\n- rule one changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWriteAliasCommand([]string{"absorb", "--codex", codex, source}); err != nil {
+		t.Fatalf("absorb through frag -> store refused: %v", err)
+	}
+	found := false
+	err := filepath.WalkDir(store, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if bytes.Contains(data, []byte("rule one changed")) {
+			found = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("edited fragment was not written through store")
+	}
+}
+
+func writeAliasTree(t *testing.T, root string) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{}
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		files[rel] = data
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
