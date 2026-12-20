@@ -987,11 +987,12 @@ func matchTrailingLineBreaks(units [][]byte, headers []preservedFragmentHeader, 
 }
 
 type preservedFragmentHeader struct {
-	id        string
-	header    []byte
-	bodyHash  string
-	textHash  string
-	hasValues bool
+	id          string
+	header      []byte
+	bodyHash    string
+	textHash    string
+	hasValues   bool
+	hasIncoming bool
 }
 
 func readFragmentHeaders(codex string, parts []string) ([]preservedFragmentHeader, error) {
@@ -1011,6 +1012,37 @@ func readFragmentHeaders(codex string, parts []string) ([]preservedFragmentHeade
 			id: id, header: header, bodyHash: sha(body),
 			textHash: sha(bytes.TrimRight(body, "\r\n")), hasValues: fragmentHeaderHasValues(header),
 		})
+	}
+	partIndexes := make(map[string]int, len(headers))
+	for i := range headers {
+		partIndexes[headers[i].id] = i
+	}
+	fragRoot := filepath.Join(codex, "frag")
+	if _, err := os.Lstat(fragRoot); errors.Is(err, os.ErrNotExist) {
+		return headers, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("%s: scan incoming fragment links: %w", fragRoot, err)
+	}
+	err := filepath.WalkDir(fragRoot, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, link := range overrideLinks(raw) {
+			if i, ok := partIndexes[link.target]; ok {
+				headers[i].hasIncoming = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: scan incoming fragment links: %w", fragRoot, err)
 	}
 	return headers, nil
 }

@@ -94,6 +94,133 @@ func TestRefreshRefusesNestedSameSubheadingPermutation(t *testing.T) {
 	}
 }
 
+func TestRefreshRefusesNestedSameSubheadingWithSingleHeaderOrIncomingLink(t *testing.T) {
+	cases := []struct {
+		name, source, updated string
+		bases                 []string
+		link                  bool
+	}{
+		{"G1 one header and link", "## A\n### Same\n- Повтор.\n\n## B\n### Same\n- Повтор.\n", "## B\n### Same\n- Повтор.\n\n## A\n### Same\n- Повтор.\n", []string{"книга", ""}, true},
+		{"G2 one header", "## A\n### Same\n- Повтор.\n\n## B\n### Same\n- Повтор.\n", "## B\n### Same\n- Повтор.\n\n## A\n### Same\n- Повтор.\n", []string{"книга", ""}, false},
+		{"G3 incoming link", "## A\n### Same\n- Повтор.\n\n## B\n### Same\n- Повтор.\n", "## B\n### Same\n- Повтор.\n\n## A\n### Same\n- Повтор.\n", []string{"", ""}, true},
+		{"G4 equal headers and link", "## A\n### Same\n- Повтор.\n\n## B\n### Same\n- Повтор.\n", "## B\n### Same\n- Повтор.\n\n## A\n### Same\n- Повтор.\n", []string{"общее", "общее"}, true},
+		{"G10 duplicate in one section", "## A\n### Same\n- Повтор.\n- Повтор.\n\n## B\n### Same\n- Повтор.\n", "## B\n### Same\n- Повтор.\n\n## A\n### Same\n- Повтор.\n- Повтор.\n", []string{"книга", "", "ручка"}, true},
+		{"G11 added top heading", "## A\n### Same\n- Повтор.\n\n## B\n### Same\n- Повтор.\n", "# Top\n## B\n### Same\n- Повтор.\n\n## A\n### Same\n- Повтор.\n", []string{"книга", "ручка"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, codex, out := quoteFixture(t, tc.source)
+			mp := manifestOf(t, codex, "CLAUDE.md")
+			m := mustReadManifest(t, mp)
+			var repeated []string
+			for _, id := range m.parts {
+				if strings.Contains(string(readFragmentBody(t, codex, id)), "- Повтор.\n") {
+					repeated = append(repeated, id)
+				}
+			}
+			if len(repeated) != len(tc.bases) {
+				t.Fatalf("repeated fragment IDs = %v, want %d", repeated, len(tc.bases))
+			}
+			for i, basis := range tc.bases {
+				if basis == "" {
+					continue
+				}
+				path := overridePath(codex, repeated[i])
+				raw := strings.Replace(purposeRead(t, path), "основание: \n", "основание: (пользователь 03.02: «"+basis+"»)\n", 1)
+				mustWrite(t, path, []byte(raw))
+				m.fragmentHashes[repeated[i]] = sha([]byte(raw))
+			}
+			if err := writeManifest(mp, m, m.links); err != nil {
+				t.Fatal(err)
+			}
+			if tc.link {
+				amend := filepath.Join(root, "amend.md")
+				mustWrite(t, amend, []byte("- Дополнение.\n"))
+				if err := ImportWithOptions(codex, amend, ImportOptions{Home: root}); err != nil {
+					t.Fatal(err)
+				}
+				amendID := mustReadManifest(t, manifestOf(t, codex, "amend.md")).parts[0]
+				target := repeated[0]
+				addOverride(t, codex, amendID, target, true)
+				if err := ConfirmOverrides(codex, amendID); err != nil {
+					t.Fatal(err)
+				}
+				if err := BuildWithOptions(codex, BuildOptions{Output: amend}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustWrite(t, out, []byte(tc.updated))
+			before := writerFileHashes(t, codex)
+			err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root})
+			if err == nil || !strings.Contains(err.Error(), "refresh refused: full permutation") {
+				t.Fatalf("refresh = %v; want refusal before write", err)
+			}
+			if !mapsEqual(before, writerFileHashes(t, codex)) {
+				t.Fatal("refused refresh changed codex files")
+			}
+		})
+	}
+}
+
+func TestRefreshP4LeadingBlankPermutation(t *testing.T) {
+	root, codex, out := quoteFixture(t, "\n- Читай.\n\n- Пиши.\n")
+	mp := manifestOf(t, codex, "CLAUDE.md")
+	m := mustReadManifest(t, mp)
+	for i, basis := range []string{"книга", "ручка"} {
+		path := overridePath(codex, m.parts[i])
+		raw := strings.Replace(purposeRead(t, path), "основание: \n", "основание: (пользователь 03.02: «"+basis+"»)\n", 1)
+		mustWrite(t, path, []byte(raw))
+		m.fragmentHashes[m.parts[i]] = sha([]byte(raw))
+	}
+	if err := writeManifest(mp, m, m.links); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, []byte("\n- Пиши.\n\n- Читай.\n"))
+	before := writerFileHashes(t, codex)
+	err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root})
+	want := "refresh does not reorder items with filled headers (CLAUDE.md/fragment-2: 3 → 2); to avoid losing headers, restore the entire previous source file, including its original separators and final newline: refresh refused: full permutation"
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("p4 refresh = %v; want main-compatible refusal suffix %q", err, want)
+	}
+	if !mapsEqual(before, writerFileHashes(t, codex)) {
+		t.Fatal("refused p4 refresh changed codex files")
+	}
+}
+
+func TestRefreshNestedSameSubheadingSeparatorMovesWithSection(t *testing.T) {
+	root, codex, out := quoteFixture(t, "## A\n### Same\n- Повтор.\n\n## B\n### Same\n- Повтор.\n")
+	mp := manifestOf(t, codex, "CLAUDE.md")
+	m := mustReadManifest(t, mp)
+	var repeated []string
+	for _, id := range m.parts {
+		if strings.Contains(string(readFragmentBody(t, codex, id)), "- Повтор.\n") {
+			repeated = append(repeated, id)
+		}
+	}
+	for i, basis := range []string{"книга", "ручка"} {
+		path := overridePath(codex, repeated[i])
+		raw := strings.Replace(purposeRead(t, path), "основание: \n", "основание: (пользователь 03.02: «"+basis+"»)\n", 1)
+		mustWrite(t, path, []byte(raw))
+		m.fragmentHashes[repeated[i]] = sha([]byte(raw))
+	}
+	if err := writeManifest(mp, m, m.links); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, []byte("## B\n### Same\n- Повтор.\n## A\n### Same\n- Повтор.\n\n"))
+	if err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root}); err != nil {
+		t.Fatalf("N2-r refresh = %v; want main-compatible success", err)
+	}
+	if err := Build(codex, true); err != nil {
+		t.Fatalf("N2-r build --check = %v; want source to match fragments", err)
+	}
+}
+
 func TestAbsorbAcceptsLeadingBlankWithFilledHeader(t *testing.T) {
 	root, codex, out := quoteFixture(t, "- Читай (пользователь 03.02: «книга»).\n- Пиши (пользователь 03.02: «ручка»).\n")
 	if err := QuotesToBasis(codex, QuotesToBasisOptions{Apply: true, Report: filepath.Join(root, "quotes.json")}); err != nil {

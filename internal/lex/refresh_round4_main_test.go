@@ -151,7 +151,7 @@ func round4RunCase(t *testing.T, tc round4Case) {
 	if got := round4Exit(err); got != tc.build {
 		t.Errorf("build check=%d error=%v; want=%d", got, err, tc.build)
 	}
-	if tc.refresh != 0 {
+	if tc.refresh != 0 && len(tc.parts) == 0 {
 		return
 	}
 	m = mustReadManifest(t, mp)
