@@ -40,3 +40,6 @@ version:
 
 lock:
   scope: worktree
+
+worktree:
+  disposable: [bin] # build output of fighters and reviewers (graft exec -- go build -o bin/lex), regenerated
