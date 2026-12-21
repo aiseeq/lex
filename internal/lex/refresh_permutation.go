@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 var errRefreshPermutation = errors.New("refresh refused: full permutation")
+var errFragmentOwner = errors.New("would assign basis")
 var errAbsorbPermutation = errors.New("absorb refused: full permutation")
 
 // refreshIndexPermutation records the source-to-clean-unit relationship before
@@ -33,70 +35,86 @@ type plannedOwnerFragment struct {
 	raw []byte
 }
 
-// refuseChangedFragmentOwners checks the completed write plan against every
-// fragment that existed before the operation. Repeated text can keep any of
-// its existing bases, but cannot inherit a basis from unrelated text.
-func refuseChangedFragmentOwners(codex, operation string, planned []plannedOwnerFragment) error {
-	root := filepath.Join(codex, "frag")
-	ownersByText := make(map[string]map[string]struct{})
-	existingText := make(map[string]struct{})
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
-		if errors.Is(walkErr, os.ErrNotExist) && path == root {
-			return nil
+// ownerTextKey drops whole separator lines anywhere in the body. Preserve
+// indentation, trailing spaces and line endings on lines that carry text.
+func ownerTextKey(body string) string {
+	var key strings.Builder
+	for body != "" {
+		end := strings.IndexAny(body, "\r\n\v\f\x1c\x1d\x1e\u0085\u2028\u2029")
+		if end < 0 {
+			end = len(body)
+		} else {
+			_, size := utf8.DecodeRuneInString(body[end:])
+			end += size
+			if body[end-1] == '\r' && strings.HasPrefix(body[end:], "\n") {
+				end++
+			}
 		}
-		if walkErr != nil {
-			return walkErr
+		line := body[:end]
+		if strings.Trim(line, " \t\r\n") != "" {
+			key.WriteString(line)
 		}
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
-			return nil
+		body = body[end:]
+	}
+	return strings.Trim(key.String(), "\r\n")
+}
+
+// Existing Markdown may include records or headers with out-of-order fields.
+// Only the delimiters and first literal basis field matter for ownership.
+// The normal fragment checks still validate the targets of a write.
+func fragmentOwner(raw []byte) (key, basis string, ok bool) {
+	text, ok := strings.CutPrefix(string(raw), "---\n")
+	if !ok {
+		return "", "", false
+	}
+	header, body, ok := strings.Cut(text, "\n---\n")
+	if !ok {
+		return "", "", false
+	}
+	for line := range strings.SplitSeq(header, "\n") {
+		if value, found := strings.CutPrefix(line, "основание:"); found {
+			basis = strings.TrimSpace(value)
+			break
+		}
+	}
+	return ownerTextKey(body), basis, true
+}
+
+// Repeated text can keep any of its previous bases. Include an empty basis
+// in the set so that unowned text is distinguishable from entirely new text.
+func refuseChangedFragmentOwners(codex, operation string, planned []plannedOwnerFragment, catalog *manifestCatalog) error {
+	// Combine manifest IDs (including paths through symlinks) with loose files.
+	ids, err := occupiedFragmentIDs(codex, catalog)
+	if err != nil {
+		return err
+	}
+	owners := make(map[string]map[string]bool)
+	for id := range ids {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return err
-		}
-		if fragmentIsRecord(raw) {
-			return nil
-		}
-		body, err := fragmentBody(raw)
-		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		key := string(bytes.Trim(body, "\r\n"))
-		existingText[key] = struct{}{}
-		for _, basis := range fragmentHeaderValues(raw)["основание"] {
-			if basis == "" {
-				continue
-			}
-			if ownersByText[key] == nil {
-				ownersByText[key] = make(map[string]struct{})
-			}
-			ownersByText[key][basis] = struct{}{}
-		}
-		return nil
-	})
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
-	if err != nil {
-		return fmt.Errorf("%s: scan existing fragment owners: %w", codex, err)
-	}
-	for _, fragment := range planned {
-		body, err := fragmentBody(fragment.raw)
-		if err != nil {
-			return fmt.Errorf("%s: %w", fragment.id, err)
-		}
-		_, existed := existingText[string(bytes.Trim(body, "\r\n"))]
-		if !existed {
 			continue
 		}
-		previous := ownersByText[string(bytes.Trim(body, "\r\n"))]
-		for _, basis := range fragmentHeaderValues(fragment.raw)["основание"] {
-			if basis == "" {
-				continue
-			}
-			if _, ok := previous[basis]; !ok {
-				return fmt.Errorf("%s: %s would assign basis %q to existing text from a different fragment; %s refused before writing", fragment.id, operation, basis, operation)
-			}
+		key, basis, ok := fragmentOwner(raw)
+		if !ok {
+			continue
+		}
+		if owners[key] == nil {
+			owners[key] = make(map[string]bool)
+		}
+		owners[key][basis] = true
+	}
+	for _, fragment := range planned {
+		key, basis, ok := fragmentOwner(fragment.raw)
+		if !ok || basis == "" {
+			continue
+		}
+		if previous := owners[key]; previous != nil && !previous[basis] {
+			return fmt.Errorf("%s: %s %w %q to existing text from a different fragment; %s refused before writing", fragment.id, operation, errFragmentOwner, basis, operation)
 		}
 	}
 	return nil

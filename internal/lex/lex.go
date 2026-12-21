@@ -565,10 +565,11 @@ func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data 
 		return preparedManifestImport{}, false, fmt.Errorf("%s: source changed; re-import with --refresh", abs)
 	}
 	preservedHeaders, units := assessment.headers, assessment.units
-	if refusal := refreshPlanRefusal(codex, topic, preservedHeaders, units, assessment.permutationRefusal); refusal != nil {
-		return preparedManifestImport{}, false, refusal
+	planned, err := planRefreshFragments(codex, topic, assessment, catalog)
+	if err != nil {
+		return preparedManifestImport{}, false, err
 	}
-	if err := preflightRefreshWrites(codex, topic, manifestPath, units, preservedHeaders, old, assessment.sourceData, data, mergedLinks); err != nil {
+	if err := preflightRefreshWrites(codex, topic, manifestPath, assessment, planned, old, data, mergedLinks); err != nil {
 		return preparedManifestImport{}, false, err
 	}
 	if err := removeRefreshPrivateFragments(codex, old, catalog); err != nil {
@@ -577,18 +578,39 @@ func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data 
 	return preparedManifestImport{old: old, preservedHeaders: preservedHeaders, units: units, sourceData: assessment.sourceData}, false, nil
 }
 
-func preflightRefreshWrites(codex, topic, manifestPath string, units [][]byte, headers []preservedFragmentHeader, old manifest, sourceData, outputData []byte, links []outputLink) error {
+// Status and refresh must check the same bodies after separator protection
+// and header matching, before refresh removes any private fragments.
+func planRefreshFragments(codex, topic string, assessment refreshAssessment, catalog *manifestCatalog) ([]plannedOwnerFragment, error) {
+	units, headers := assessment.units, assessment.headers
 	ids, matched, _ := matchImportedHeaders(topic, units, headers)
-	candidate := old
-	candidate.hash = sha(sourceData)
-	candidate.builtHash = sha(outputData)
-	candidate.parts = append([]string(nil), ids...)
-	candidate.fragmentHashes = make(map[string]string, len(ids))
-	planned := make([]plannedOwnerFragment, 0, len(ids))
+	if err := validateImportedFragmentTargets(codex, ids); err != nil {
+		return nil, err
+	}
+	if len(headers) > 0 {
+		if err := rewriteOverridesAfterRefresh(codex, topic, units, headers, false, false); err != nil {
+			return nil, err
+		}
+	}
+	if assessment.permutationRefusal != nil {
+		return nil, assessment.permutationRefusal
+	}
+	planned := make([]plannedOwnerFragment, len(ids))
 	for i, id := range ids {
+		planned[i] = plannedOwnerFragment{id: id, raw: importedFragmentBody(id, units[i], matched[i], headers)}
+	}
+	return planned, refuseChangedFragmentOwners(codex, "refresh", planned, catalog)
+}
+
+func preflightRefreshWrites(codex, topic, manifestPath string, assessment refreshAssessment, planned []plannedOwnerFragment, old manifest, outputData []byte, links []outputLink) error {
+	candidate := old
+	candidate.hash = sha(assessment.sourceData)
+	candidate.builtHash = sha(outputData)
+	candidate.parts = make([]string, len(planned))
+	candidate.fragmentHashes = make(map[string]string, len(planned))
+	for i, fragment := range planned {
+		id, body := fragment.id, fragment.raw
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		body := importedFragmentBody(id, units[i], matched[i], headers)
-		planned = append(planned, plannedOwnerFragment{id: id, raw: body})
+		candidate.parts[i] = id
 		candidate.fragmentHashes[id] = sha(body)
 		current, err := os.ReadFile(path)
 		if err == nil && bytes.Equal(current, body) {
@@ -601,9 +623,6 @@ func preflightRefreshWrites(codex, topic, manifestPath string, units [][]byte, h
 			return err
 		}
 	}
-	if err := refuseChangedFragmentOwners(codex, "refresh", planned); err != nil {
-		return err
-	}
 	currentManifest, err := os.ReadFile(manifestPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -613,22 +632,10 @@ func preflightRefreshWrites(codex, topic, manifestPath string, units [][]byte, h
 			return err
 		}
 	}
-	if len(headers) > 0 {
-		return rewriteOverridesAfterRefresh(codex, topic, units, headers, false, true)
+	if len(assessment.headers) > 0 {
+		return rewriteOverridesAfterRefresh(codex, topic, assessment.units, assessment.headers, false, true)
 	}
 	return nil
-}
-
-func refreshPlanRefusal(codex, topic string, headers []preservedFragmentHeader, units [][]byte, permutationRefusal error) error {
-	if err := validateImportedFragmentTargets(codex, topic, units, headers, nil); err != nil {
-		return err
-	}
-	if len(headers) > 0 {
-		if err := rewriteOverridesAfterRefresh(codex, topic, units, headers, false, false); err != nil {
-			return err
-		}
-	}
-	return permutationRefusal
 }
 
 func primaryImportOccupiedFragmentIDs(codex string) (map[string]bool, error) {
@@ -728,8 +735,7 @@ func topicFragmentIDs(codex, topic string) ([]string, error) {
 	return ids, nil
 }
 
-func validateImportedFragmentTargets(codex, topic string, units [][]byte, headers []preservedFragmentHeader, occupied map[string]bool) error {
-	ids, _, _ := matchImportedHeadersWithOccupied(topic, units, headers, occupied)
+func validateImportedFragmentTargets(codex string, ids []string) error {
 	for _, id := range ids {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		raw, err := os.ReadFile(path)
@@ -2753,7 +2759,7 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 	if err != nil {
 		return err
 	}
-	if err := refuseChangedFragmentOwners(codex, "absorb", planned); err != nil {
+	if err := refuseChangedFragmentOwners(codex, "absorb", planned, catalog); err != nil {
 		return err
 	}
 	if err := verifyAbsorbPlan(codex, plan, actual, options.DraftDir, manifestKey(selected), m.out, fileBytes); err != nil {
@@ -5992,11 +5998,6 @@ func statusFileChanged(actual []byte, manifestPath string, m manifest) bool {
 
 func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath string, m manifest, actual, want []byte, catalog *manifestCatalog) error {
 	assessment, refreshErr := assessRefresh(codex, manifestKey(manifestPath), manifestPath, m, actual, catalog)
-	if refreshErr == nil && !assessment.noChange {
-		if planErr := refreshPlanRefusal(codex, manifestKey(manifestPath), assessment.headers, assessment.units, assessment.permutationRefusal); errors.Is(planErr, errRefreshPermutation) {
-			refreshErr = planErr
-		}
-	}
 	fragmentsChanged := fragmentsChangedSinceBuild(codex, manifestPath, m, want)
 	rel, err := filepath.Rel(home, m.out)
 	if err != nil {
@@ -6018,9 +6019,12 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 		entry.Refusal = pathDetail(m.out, refreshErr.Error())
 		return nil
 	}
-	if errors.Is(refreshErr, errRefreshPermutation) {
-		entry.Refusal = pathDetail(m.out, refreshErr.Error())
-		return nil
+	if refreshErr == nil && !assessment.noChange {
+		_, planErr := planRefreshFragments(codex, manifestKey(manifestPath), assessment, catalog)
+		if errors.Is(planErr, errRefreshPermutation) || errors.Is(planErr, errFragmentOwner) {
+			entry.Refusal = pathDetail(m.out, planErr.Error())
+			return nil
+		}
 	}
 	entry.Command = "lex import --refresh --codex " + target
 	if fragmentsChanged {
