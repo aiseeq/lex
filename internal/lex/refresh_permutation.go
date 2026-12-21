@@ -28,6 +28,80 @@ type refreshAmbiguousOrder struct {
 	newIndexes []int
 }
 
+type plannedOwnerFragment struct {
+	id  string
+	raw []byte
+}
+
+// refuseChangedFragmentOwners checks the completed write plan against every
+// fragment that existed before the operation. Repeated text can keep any of
+// its existing bases, but cannot inherit a basis from unrelated text.
+func refuseChangedFragmentOwners(codex, operation string, planned []plannedOwnerFragment) error {
+	root := filepath.Join(codex, "frag")
+	ownersByText := make(map[string]map[string]struct{})
+	existingText := make(map[string]struct{})
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if errors.Is(walkErr, os.ErrNotExist) && path == root {
+			return nil
+		}
+		if walkErr != nil {
+			return walkErr
+		}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if fragmentIsRecord(raw) {
+			return nil
+		}
+		body, err := fragmentBody(raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		key := string(bytes.Trim(body, "\r\n"))
+		existingText[key] = struct{}{}
+		for _, basis := range fragmentHeaderValues(raw)["основание"] {
+			if basis == "" {
+				continue
+			}
+			if ownersByText[key] == nil {
+				ownersByText[key] = make(map[string]struct{})
+			}
+			ownersByText[key][basis] = struct{}{}
+		}
+		return nil
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s: scan existing fragment owners: %w", codex, err)
+	}
+	for _, fragment := range planned {
+		body, err := fragmentBody(fragment.raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", fragment.id, err)
+		}
+		_, existed := existingText[string(bytes.Trim(body, "\r\n"))]
+		if !existed {
+			continue
+		}
+		previous := ownersByText[string(bytes.Trim(body, "\r\n"))]
+		for _, basis := range fragmentHeaderValues(fragment.raw)["основание"] {
+			if basis == "" {
+				continue
+			}
+			if _, ok := previous[basis]; !ok {
+				return fmt.Errorf("%s: %s would assign basis %q to existing text from a different fragment; %s refused before writing", fragment.id, operation, basis, operation)
+			}
+		}
+	}
+	return nil
+}
+
 func buildRefreshIndexPermutation(oldPlain []byte, newUnits [][]byte, spans []purposeSpan) *refreshIndexPermutation {
 	oldUnits := split(oldPlain)
 	owners := make([]int, len(oldUnits))

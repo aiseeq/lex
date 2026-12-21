@@ -584,9 +584,11 @@ func preflightRefreshWrites(codex, topic, manifestPath string, units [][]byte, h
 	candidate.builtHash = sha(outputData)
 	candidate.parts = append([]string(nil), ids...)
 	candidate.fragmentHashes = make(map[string]string, len(ids))
+	planned := make([]plannedOwnerFragment, 0, len(ids))
 	for i, id := range ids {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		body := importedFragmentBody(id, units[i], matched[i], headers)
+		planned = append(planned, plannedOwnerFragment{id: id, raw: body})
 		candidate.fragmentHashes[id] = sha(body)
 		current, err := os.ReadFile(path)
 		if err == nil && bytes.Equal(current, body) {
@@ -598,6 +600,9 @@ func preflightRefreshWrites(codex, topic, manifestPath string, units [][]byte, h
 		if err := checkCodexFileWritable(path); err != nil {
 			return err
 		}
+	}
+	if err := refuseChangedFragmentOwners(codex, "refresh", planned); err != nil {
+		return err
 	}
 	currentManifest, err := os.ReadFile(manifestPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -2744,6 +2749,13 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 	if err := plan.checkPermutation(codex, m); err != nil {
 		return err
 	}
+	planned, err := plan.ownerFragments(codex)
+	if err != nil {
+		return err
+	}
+	if err := refuseChangedFragmentOwners(codex, "absorb", planned); err != nil {
+		return err
+	}
 	if err := verifyAbsorbPlan(codex, plan, actual, options.DraftDir, manifestKey(selected), m.out, fileBytes); err != nil {
 		return err
 	}
@@ -2775,6 +2787,32 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 		}
 	}
 	return writeAbsorbPlan(selected, plan, catalog)
+}
+
+func (plan absorbPlan) ownerFragments(codex string) ([]plannedOwnerFragment, error) {
+	byID := make(map[string][]byte, len(plan.edits)+len(plan.fragments))
+	for _, edit := range plan.edits {
+		byID[edit.part] = edit.updated
+	}
+	for _, fragments := range plan.fragments {
+		for _, fragment := range fragments {
+			byID[fragment.id] = fragment.raw
+		}
+	}
+	planned := make([]plannedOwnerFragment, 0, len(plan.manifest.parts))
+	for _, id := range plan.manifest.parts {
+		raw, ok := byID[id]
+		if !ok {
+			path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+			var err error
+			raw, err = os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("%s: read fragment for owner check: %w", path, err)
+			}
+		}
+		planned = append(planned, plannedOwnerFragment{id: id, raw: raw})
+	}
+	return planned, nil
 }
 
 func (plan absorbPlan) checkHeaderLoss(codex string, parts []string, force bool) ([]preservedFragmentHeader, error) {

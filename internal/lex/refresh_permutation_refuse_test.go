@@ -43,6 +43,83 @@ func TestRefreshRefusesPermutationThatMisassignsFilledHeaders(t *testing.T) {
 	}
 }
 
+func TestRefreshRefusesSeparatorShiftThatWouldSwapBases(t *testing.T) {
+	root, codex, out := quoteFixture(t, "- Общее.\n\n- Читай.\n\n- Пиши.\n")
+	m := mustReadManifest(t, manifestOf(t, codex, "CLAUDE.md"))
+	copyOut := filepath.Join(root, "copy.md")
+	mustWrite(t, copyOut, []byte("- Копия.\n"))
+	if err := ImportWithOptions(codex, copyOut, ImportOptions{Home: root}); err != nil {
+		t.Fatal(err)
+	}
+	copyManifest := mustReadManifest(t, manifestOf(t, codex, "copy.md"))
+	if err := os.Remove(filepath.Join(codex, "frag", filepath.FromSlash(copyManifest.parts[0])+".md")); err != nil {
+		t.Fatal(err)
+	}
+	copyManifest.parts = []string{m.parts[0]}
+	copyManifest.fragmentHashes = map[string]string{}
+	if err := writeManifest(manifestOf(t, codex, "copy.md"), copyManifest, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(codex, "purpose.json"), []byte("{\"print\":true}\n"))
+	for i, basis := range []string{"общая", "книга", "ручка"} {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[i])+".md")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			raw = bytes.Replace(raw, []byte("цель: \n"), []byte("цель: "+basis+"\n"), 1)
+		} else {
+			raw = bytes.Replace(raw, []byte("основание: \n"), []byte("основание: "+basis+"\n"), 1)
+		}
+		mustWrite(t, path, raw)
+		m.fragmentHashes[m.parts[i]] = sha(raw)
+	}
+	if err := writeManifest(manifestOf(t, codex, "CLAUDE.md"), m, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, []byte("- Общее.\n  Зачем: общая\n\n\n- Пиши.\n- Читай.\n"))
+	before := writerFileHashes(t, codex)
+	err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root})
+	if err == nil || !strings.Contains(err.Error(), "would assign basis") {
+		t.Fatalf("refresh = %v; want refusal before replacing fragment bodies", err)
+	}
+	if !mapsEqual(before, writerFileHashes(t, codex)) {
+		t.Fatal("refused refresh changed codex files")
+	}
+}
+
+func TestFinalOwnerCheckRefusesRepeatedTextBasisSwap(t *testing.T) {
+	for _, operation := range []string{"refresh", "absorb"} {
+		t.Run(operation, func(t *testing.T) {
+			_, codex, _ := quoteFixture(t, "- Повтор.\n\n- Повтор.\n\n- Другое.\n")
+			m := mustReadManifest(t, manifestOf(t, codex, "CLAUDE.md"))
+			firstID, secondID, unrelatedID := m.parts[0], m.parts[1], m.parts[2]
+			firstPath := filepath.Join(codex, "frag", filepath.FromSlash(firstID)+".md")
+			secondPath := filepath.Join(codex, "frag", filepath.FromSlash(secondID)+".md")
+			unrelatedPath := filepath.Join(codex, "frag", filepath.FromSlash(unrelatedID)+".md")
+			firstRaw := mustRead(t, firstPath)
+			secondRaw := mustRead(t, secondPath)
+			unrelatedRaw := mustRead(t, unrelatedPath)
+			firstRaw = bytes.Replace(firstRaw, []byte("основание: \n"), []byte("основание: книга\n"), 1)
+			unrelatedRaw = bytes.Replace(unrelatedRaw, []byte("основание: \n"), []byte("основание: ручка\n"), 1)
+			mustWrite(t, firstPath, firstRaw)
+			mustWrite(t, unrelatedPath, unrelatedRaw)
+			planned := []plannedOwnerFragment{
+				{id: firstID, raw: bytes.Replace(firstRaw, []byte("основание: книга\n"), []byte("основание: ручка\n"), 1)},
+				{id: secondID, raw: bytes.Replace(secondRaw, []byte("основание: \n"), []byte("основание: книга\n"), 1)},
+			}
+			err := refuseChangedFragmentOwners(codex, operation, planned)
+			if err == nil || !strings.Contains(err.Error(), operation+" refused before writing") {
+				t.Fatalf("owner check = %v; want %s refusal before writing", err, operation)
+			}
+		})
+	}
+}
+
 func TestRefreshRefusesNestedSameSubheadingPermutation(t *testing.T) {
 	cases := []struct{ name, source, updated string }{
 		{"ticket without leading blank", "## A\n### Same\n- Повтор.\n\n## B\n### Same\n- Повтор.\n", "## B\n### Same\n- Повтор.\n\n## A\n### Same\n- Повтор.\n"},
