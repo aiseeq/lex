@@ -26,6 +26,24 @@ func checkCodexFileWritable(path string) error {
 	return nil
 }
 
+// checkCodexParentWritable verifies that a later create or removal can update
+// the directory entry without changing the directory during preflight.
+func checkCodexParentWritable(path string) error {
+	parent := filepath.Dir(path)
+	for {
+		if err := syscall.Access(parent, 3); err == nil {
+			return nil
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		next := filepath.Dir(parent)
+		if next == parent {
+			return os.ErrNotExist
+		}
+		parent = next
+	}
+}
+
 // checkCodexWrite prevents writes through aliases of protected codex files.
 func checkCodexWrite(codex, target string, allowed ...string) error {
 	guard, err := newCodexWriteGuard(codex)

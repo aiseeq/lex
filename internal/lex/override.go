@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 type overrideLink struct {
@@ -216,7 +217,7 @@ func CountOverrides(codex string) ([]string, error) {
 	return result, nil
 }
 
-func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []preservedFragmentHeader, write, checkWritable bool) error {
+func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []preservedFragmentHeader, write, checkWritable bool, removed map[string]bool) error {
 	ids, matched, _ := matchImportedHeaders(topic, units, old)
 	renames := map[string]string{}
 	occupants := map[string]int{}
@@ -249,12 +250,17 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 		if !remapRefreshOverrideLinks(links, renames, occupants, old) {
 			return nil
 		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		id := strings.TrimSuffix(filepath.ToSlash(rel), ".md")
 		if _, err := fragmentBody(raw); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		if !write {
 			if checkWritable {
-				rel, err := filepath.Rel(root, path)
+				rel, err = filepath.Rel(root, path)
 				if err != nil {
 					return err
 				}
@@ -262,13 +268,17 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 				if bytes.Equal(updated, raw) {
 					return nil
 				}
-				return preflightCodeConfirmation(codex, path, rel, updated)
+				if !removed[id] {
+					return preflightCodeConfirmation(codex, path, rel, updated)
+				}
+				if slices.Contains(ids, id) {
+					if err := checkCreatedFragmentWritable(path); err != nil {
+						return err
+					}
+				}
+				return nil
 			}
 			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
 		}
 		updated := setOverrideLinks(raw, links)
 		if bytes.Equal(updated, raw) {
@@ -280,6 +290,15 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 		fmt.Fprintf(os.Stderr, "refresh: %s: переопределяет обновлено или оборвано\n", strings.TrimSuffix(filepath.ToSlash(rel), ".md"))
 		return nil
 	})
+}
+
+func checkCreatedFragmentWritable(path string) error {
+	mask := syscall.Umask(0)
+	syscall.Umask(mask)
+	if os.FileMode(0644&^mask).Perm()&0200 == 0 {
+		return fmt.Errorf("%s: check write permission: %w", path, os.ErrPermission)
+	}
+	return nil
 }
 
 func remapRefreshOverrideLinks(links []overrideLink, renames map[string]string, occupants map[string]int, old []preservedFragmentHeader) bool {

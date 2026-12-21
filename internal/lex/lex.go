@@ -569,10 +569,14 @@ func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data 
 	if err != nil {
 		return preparedManifestImport{}, false, err
 	}
-	if err := preflightRefreshWrites(codex, topic, manifestPath, assessment, planned, old, data, mergedLinks); err != nil {
+	privateIDs, err := refreshPrivateFragmentIDs(old, catalog)
+	if err != nil {
 		return preparedManifestImport{}, false, err
 	}
-	if err := removeRefreshPrivateFragments(codex, old, catalog); err != nil {
+	if err := preflightRefreshWrites(codex, topic, manifestPath, assessment, planned, old, data, mergedLinks, privateIDs); err != nil {
+		return preparedManifestImport{}, false, err
+	}
+	if err := removeRefreshPrivateFragments(codex, privateIDs); err != nil {
 		return preparedManifestImport{}, false, err
 	}
 	return preparedManifestImport{old: old, preservedHeaders: preservedHeaders, units: units, sourceData: assessment.sourceData}, false, nil
@@ -588,7 +592,7 @@ func planRefreshFragments(codex, topic string, assessment refreshAssessment, cat
 		return nil, err
 	}
 	if len(headers) > 0 {
-		if err := rewriteOverridesAfterRefresh(codex, topic, units, headers, false, false); err != nil {
+		if err := rewriteOverridesAfterRefresh(codex, topic, units, headers, false, false, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -602,7 +606,11 @@ func planRefreshFragments(codex, topic string, assessment refreshAssessment, cat
 	return planned, refuseChangedFragmentOwners(codex, "refresh", planned, catalog)
 }
 
-func preflightRefreshWrites(codex, topic, manifestPath string, assessment refreshAssessment, planned []plannedOwnerFragment, old manifest, outputData []byte, links []outputLink) error {
+func preflightRefreshWrites(codex, topic, manifestPath string, assessment refreshAssessment, planned []plannedOwnerFragment, old manifest, outputData []byte, links []outputLink, removedIDs []string) error {
+	removed := make(map[string]bool, len(removedIDs))
+	for _, id := range removedIDs {
+		removed[id] = true
+	}
 	candidate := old
 	candidate.hash = sha(assessment.sourceData)
 	candidate.builtHash = sha(outputData)
@@ -620,8 +628,16 @@ func preflightRefreshWrites(codex, topic, manifestPath string, assessment refres
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		if err := checkCodexFileWritable(path); err != nil {
+		if err := checkCodexWrite(codex, path, path); err != nil {
 			return err
+		}
+		if err := checkCodexParentWritable(path); err != nil {
+			return fmt.Errorf("%s: create fragment: %w", path, err)
+		}
+		if !removed[id] {
+			if err := checkCodexFileWritable(path); err != nil {
+				return err
+			}
 		}
 	}
 	currentManifest, err := os.ReadFile(manifestPath)
@@ -629,12 +645,18 @@ func preflightRefreshWrites(codex, topic, manifestPath string, assessment refres
 		return err
 	}
 	if err != nil || !bytes.Equal(currentManifest, manifestContent(candidate, links)) {
+		if err := checkCodexWrite(codex, manifestPath, manifestPath); err != nil {
+			return err
+		}
 		if err := checkCodexFileWritable(manifestPath); err != nil {
 			return err
 		}
 	}
+	if err := preflightRefreshRemovals(codex, removedIDs); err != nil {
+		return err
+	}
 	if len(assessment.headers) > 0 {
-		return rewriteOverridesAfterRefresh(codex, topic, assessment.units, assessment.headers, false, true)
+		return rewriteOverridesAfterRefresh(codex, topic, assessment.units, assessment.headers, false, true, removed)
 	}
 	return nil
 }
@@ -673,8 +695,32 @@ func writeFragmentsForImport(codex, topic string, units [][]byte, preservedHeade
 	return parts, hashes, orphanCandidates, err
 }
 
-func removeRefreshPrivateFragments(codex string, m manifest, catalog *manifestCatalog) error {
-	return removePrivateFragments(codex, m.parts, nil, m.out, catalog)
+func refreshPrivateFragmentIDs(m manifest, catalog *manifestCatalog) ([]string, error) {
+	var ids []string
+	for _, id := range m.parts {
+		others, err := otherOutputsForPart(id, m.out, catalog)
+		if err != nil {
+			return nil, err
+		}
+		if len(others) == 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func removeRefreshPrivateFragments(codex string, ids []string) error {
+	return removeOldFragments(codex, ids, os.Remove)
+}
+
+func preflightRefreshRemovals(codex string, ids []string) error {
+	for _, id := range ids {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		if err := checkCodexParentWritable(path); err != nil {
+			return fmt.Errorf("%s: remove fragment: %w", path, err)
+		}
+	}
+	return nil
 }
 
 func removePrivateFragments(codex string, candidates, keep []string, selected string, catalog *manifestCatalog) error {
@@ -850,7 +896,7 @@ func finishImport(codex, manifestPath string, m manifest, links []outputLink, to
 		return err
 	}
 	if len(preservedHeaders) > 0 {
-		return rewriteOverridesAfterRefresh(codex, topic, units, preservedHeaders, true, false)
+		return rewriteOverridesAfterRefresh(codex, topic, units, preservedHeaders, true, false, nil)
 	}
 	return nil
 }
@@ -6020,8 +6066,10 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 		entry.Refusal = pathDetail(m.out, refreshErr.Error())
 		return nil
 	}
+	var planned []plannedOwnerFragment
+	var planErr error
 	if refreshErr == nil && !assessment.noChange {
-		_, planErr := planRefreshFragments(codex, manifestKey(manifestPath), assessment, catalog)
+		planned, planErr = planRefreshFragments(codex, manifestKey(manifestPath), assessment, catalog)
 		if errors.Is(planErr, errRefreshPermutation) || errors.Is(planErr, errFragmentOwner) {
 			entry.Refusal = pathDetail(m.out, planErr.Error())
 			return nil
@@ -6064,7 +6112,26 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 		entry.Command = "lex absorb" + sharedFlag + " --codex " + target
 		entry.SharedHint = sharedHint
 	}
+	// Status recommends refresh only after a full plan, so the write preflight sees the same fragments refresh would write.
+	if strings.HasPrefix(entry.Command, "lex import --refresh ") && planErr == nil {
+		if err := preflightStatusRefreshWrites(codex, manifestPath, m, assessment, planned, want, catalog); isRefreshWriteRefusal(err) {
+			entry.Command = ""
+			entry.Refusal = pathDetail(m.out, err.Error())
+		}
+	}
 	return nil
+}
+
+func isRefreshWriteRefusal(err error) bool {
+	return err != nil && (errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "refusing to write"))
+}
+
+func preflightStatusRefreshWrites(codex, manifestPath string, m manifest, assessment refreshAssessment, planned []plannedOwnerFragment, want []byte, catalog *manifestCatalog) error {
+	privateIDs, err := refreshPrivateFragmentIDs(m, catalog)
+	if err != nil {
+		return err
+	}
+	return preflightRefreshWrites(codex, manifestKey(manifestPath), manifestPath, assessment, planned, m, want, m.links, privateIDs)
 }
 
 func split(data []byte) [][]byte {

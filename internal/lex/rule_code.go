@@ -493,11 +493,17 @@ func preflightCodeConfirmation(codex, path, rel string, updated []byte) error {
 		return err
 	}
 	if plan.fragmentChanged {
+		if err := checkCodexWrite(codex, path, path); err != nil {
+			return fmt.Errorf("write fragment %s: %w", path, err)
+		}
 		if err := checkCodexFileWritable(path); err != nil {
 			return fmt.Errorf("write fragment %s: %w", path, err)
 		}
 	}
 	for _, c := range plan.changes {
+		if err := checkCodexWrite(codex, c.path, c.path); err != nil {
+			return fmt.Errorf("write manifest %s: %w", c.path, err)
+		}
 		if err := checkCodexFileWritable(c.path); err != nil {
 			return fmt.Errorf("write manifest %s: %w", c.path, err)
 		}
