@@ -578,8 +578,9 @@ func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data 
 	return preparedManifestImport{old: old, preservedHeaders: preservedHeaders, units: units, sourceData: assessment.sourceData}, false, nil
 }
 
-// Status and refresh must check the same bodies after separator protection
-// and header matching, before refresh removes any private fragments.
+// planRefreshFragments plans the bodies that status and refresh both check,
+// after separator protection and header matching and before refresh removes
+// any private fragments.
 func planRefreshFragments(codex, topic string, assessment refreshAssessment, catalog *manifestCatalog) ([]plannedOwnerFragment, error) {
 	units, headers := assessment.units, assessment.headers
 	ids, matched, _ := matchImportedHeaders(topic, units, headers)

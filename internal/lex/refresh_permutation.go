@@ -92,12 +92,18 @@ func refuseChangedFragmentOwners(codex, operation string, planned []plannedOwner
 	for id := range ids {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s refused before writing: cannot read fragment %s to check owners: %w", operation, id, err)
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			continue
+			return fmt.Errorf("%s refused before writing: cannot read fragment %s to check owners: %w", operation, id, err)
 		}
 		key, basis, ok := fragmentOwner(raw)
 		if !ok {

@@ -1021,3 +1021,45 @@ func mapsEqual(a, b map[string]string) bool {
 	}
 	return true
 }
+
+func TestFinalOwnerCheckRefusesUnreadableRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files without permission")
+	}
+	for _, operation := range []string{"refresh", "absorb"} {
+		t.Run(operation, func(t *testing.T) {
+			codex, out, _ := ownerFixture(t, "- Читай.\n", "книга")
+			store := filepath.Join(filepath.Dir(codex), "store")
+			if err := os.Mkdir(store, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(store, "note.md")
+			mustWrite(t, target, []byte("---\nid: note\nцель: \nоснование: ручка\nснять_когда: \nзапись: true\n---\n- Пиши.\n"))
+			if err := os.Symlink(target, overridePath(codex, "note")); err != nil {
+				t.Fatal(err)
+			}
+			if err := Build(codex, true); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, out, []byte("- Пиши.\n"))
+			if err := os.Chmod(store, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(store, 0o755) })
+			before := mustRead(t, overridePath(codex, "rules.md/fragment-1"))
+			var err error
+			if operation == "refresh" {
+				err = ImportWithOptions(codex, out, ImportOptions{Home: filepath.Dir(codex), Refresh: true})
+			} else {
+				err = Absorb(codex, out, AbsorbOptions{})
+			}
+			// Refresh already stops on reading the record; absorb reaches the owner check.
+			if err == nil || operation == "absorb" && !strings.Contains(err.Error(), "cannot read fragment note to check owners") {
+				t.Fatalf("%s = %v, want refusal on unreadable record", operation, err)
+			}
+			if after := mustRead(t, overridePath(codex, "rules.md/fragment-1")); !bytes.Equal(before, after) {
+				t.Fatalf("%s wrote fragment-1 before refusing: %q", operation, after)
+			}
+		})
+	}
+}
