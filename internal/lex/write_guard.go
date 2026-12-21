@@ -9,6 +9,23 @@ import (
 	"syscall"
 )
 
+// checkCodexFileWritable probes an existing file without changing its bytes.
+// Refresh uses it before its first write so a later permission error cannot
+// leave already-written fragments or manifests out of sync.
+func checkCodexFileWritable(path string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("%s: check write permission: %w", path, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("%s: check write permission: %w", path, err)
+	}
+	return nil
+}
+
 // checkCodexWrite prevents writes through aliases of protected codex files.
 func checkCodexWrite(codex, target string, allowed ...string) error {
 	guard, err := newCodexWriteGuard(codex)

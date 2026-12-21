@@ -568,10 +568,50 @@ func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data 
 	if refusal := refreshPlanRefusal(codex, topic, preservedHeaders, units, assessment.permutationRefusal); refusal != nil {
 		return preparedManifestImport{}, false, refusal
 	}
+	if err := preflightRefreshWrites(codex, topic, manifestPath, units, preservedHeaders, old, assessment.sourceData, data, mergedLinks); err != nil {
+		return preparedManifestImport{}, false, err
+	}
 	if err := removeRefreshPrivateFragments(codex, old, catalog); err != nil {
 		return preparedManifestImport{}, false, err
 	}
 	return preparedManifestImport{old: old, preservedHeaders: preservedHeaders, units: units, sourceData: assessment.sourceData}, false, nil
+}
+
+func preflightRefreshWrites(codex, topic, manifestPath string, units [][]byte, headers []preservedFragmentHeader, old manifest, sourceData, outputData []byte, links []outputLink) error {
+	ids, matched, _ := matchImportedHeaders(topic, units, headers)
+	candidate := old
+	candidate.hash = sha(sourceData)
+	candidate.builtHash = sha(outputData)
+	candidate.parts = append([]string(nil), ids...)
+	candidate.fragmentHashes = make(map[string]string, len(ids))
+	for i, id := range ids {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		body := importedFragmentBody(id, units[i], matched[i], headers)
+		candidate.fragmentHashes[id] = sha(body)
+		current, err := os.ReadFile(path)
+		if err == nil && bytes.Equal(current, body) {
+			continue
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := checkCodexFileWritable(path); err != nil {
+			return err
+		}
+	}
+	currentManifest, err := os.ReadFile(manifestPath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err != nil || !bytes.Equal(currentManifest, manifestContent(candidate, links)) {
+		if err := checkCodexFileWritable(manifestPath); err != nil {
+			return err
+		}
+	}
+	if len(headers) > 0 {
+		return rewriteOverridesAfterRefresh(codex, topic, units, headers, false, true)
+	}
+	return nil
 }
 
 func refreshPlanRefusal(codex, topic string, headers []preservedFragmentHeader, units [][]byte, permutationRefusal error) error {
@@ -579,7 +619,7 @@ func refreshPlanRefusal(codex, topic string, headers []preservedFragmentHeader, 
 		return err
 	}
 	if len(headers) > 0 {
-		if err := rewriteOverridesAfterRefresh(codex, topic, units, headers, true); err != nil {
+		if err := rewriteOverridesAfterRefresh(codex, topic, units, headers, false, false); err != nil {
 			return err
 		}
 	}
@@ -798,7 +838,7 @@ func finishImport(codex, manifestPath string, m manifest, links []outputLink, to
 		return err
 	}
 	if len(preservedHeaders) > 0 {
-		return rewriteOverridesAfterRefresh(codex, topic, units, preservedHeaders, false)
+		return rewriteOverridesAfterRefresh(codex, topic, units, preservedHeaders, true, false)
 	}
 	return nil
 }
@@ -845,11 +885,7 @@ func writeImportedFragments(codex, topic string, units [][]byte, preservedHeader
 		if err := os.MkdirAll(filepath.Dir(path), directoryMode); err != nil {
 			return nil, nil, fmt.Errorf("%s: create fragment directory: %w", path, err)
 		}
-		header := []byte("---\nid: " + id + "\nцель: \nоснование: \nснять_когда: \n---\n")
-		if oldIndex := matched[i]; oldIndex >= 0 {
-			header = replaceHeaderID(preservedHeaders[oldIndex].header, id)
-		}
-		body := append(header, u...)
+		body := importedFragmentBody(id, u, matched[i], preservedHeaders)
 		existing, readErr := os.ReadFile(path)
 		if readErr == nil && reused[id] {
 			hashes[id] = sha(existing)
@@ -871,6 +907,14 @@ func writeImportedFragments(codex, topic string, units [][]byte, preservedHeader
 		}
 	}
 	return parts, hashes, nil
+}
+
+func importedFragmentBody(id string, unit []byte, matchedHeader int, preservedHeaders []preservedFragmentHeader) []byte {
+	header := []byte("---\nid: " + id + "\nцель: \nоснование: \nснять_когда: \n---\n")
+	if matchedHeader >= 0 {
+		header = replaceHeaderID(preservedHeaders[matchedHeader].header, id)
+	}
+	return append(header, unit...)
 }
 
 func reuseMatchingOccupiedFragments(codex, topic string, units [][]byte, ids []string, occupied map[string]bool) ([]string, map[string]bool, error) {

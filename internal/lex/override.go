@@ -216,7 +216,7 @@ func CountOverrides(codex string) ([]string, error) {
 	return result, nil
 }
 
-func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []preservedFragmentHeader, preflight bool) error {
+func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []preservedFragmentHeader, write, checkWritable bool) error {
 	ids, matched, _ := matchImportedHeaders(topic, units, old)
 	renames := map[string]string{}
 	occupants := map[string]int{}
@@ -252,7 +252,18 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 		if _, err := fragmentBody(raw); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		if preflight {
+		if !write {
+			if checkWritable {
+				rel, err := filepath.Rel(root, path)
+				if err != nil {
+					return err
+				}
+				updated := setOverrideLinks(raw, links)
+				if bytes.Equal(updated, raw) {
+					return nil
+				}
+				return preflightCodeConfirmation(codex, path, rel, updated)
+			}
 			return nil
 		}
 		rel, err := filepath.Rel(root, path)

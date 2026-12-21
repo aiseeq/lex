@@ -425,40 +425,81 @@ func confirmedCodeFragment(path string, raw []byte) ([]byte, error) {
 }
 
 func writeCodeConfirmation(codex, path, rel string, updated []byte) error {
-	paths, err := filepath.Glob(filepath.Join(codex, "manifest", "*.yaml"))
+	plan, err := codeConfirmationWritePlan(codex, path, rel, updated)
 	if err != nil {
-		return fmt.Errorf("list manifests: %w", err)
+		return err
 	}
-	id := strings.TrimSuffix(filepath.ToSlash(rel), ".md")
-	type change struct {
-		path string
-		m    manifest
-	}
-	var changes []change
-	for _, mp := range paths {
-		m, err := readManifest(mp)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(m.parts, id) {
-			m.fragmentHashes[id] = sha(updated)
-			changes = append(changes, change{mp, m})
+	if plan.fragmentChanged {
+		if err := checkCodexWrite(codex, path, path); err != nil {
+			return fmt.Errorf("write fragment %s: %w", path, err)
 		}
 	}
-	if err := checkCodexWrite(codex, path, path); err != nil {
-		return fmt.Errorf("write fragment %s: %w", path, err)
-	}
-	for _, c := range changes {
+	for _, c := range plan.changes {
 		if err := checkCodexWrite(codex, c.path, c.path); err != nil {
 			return fmt.Errorf("write manifest %s: %w", c.path, err)
 		}
 	}
-	if err := writeCodexFile(codex, path, updated, path); err != nil {
-		return fmt.Errorf("write fragment %s: %w", path, err)
+	if plan.fragmentChanged {
+		if err := writeCodexFile(codex, path, updated, path); err != nil {
+			return fmt.Errorf("write fragment %s: %w", path, err)
+		}
 	}
-	for _, c := range changes {
+	for _, c := range plan.changes {
 		if err := writeManifest(c.path, c.m, c.m.links); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+type codeConfirmationChange struct {
+	path string
+	m    manifest
+}
+
+type codeConfirmationPlan struct {
+	fragmentChanged bool
+	changes         []codeConfirmationChange
+}
+
+func codeConfirmationWritePlan(codex, path, rel string, updated []byte) (codeConfirmationPlan, error) {
+	paths, err := filepath.Glob(filepath.Join(codex, "manifest", "*.yaml"))
+	if err != nil {
+		return codeConfirmationPlan{}, fmt.Errorf("list manifests: %w", err)
+	}
+	id := strings.TrimSuffix(filepath.ToSlash(rel), ".md")
+	plan := codeConfirmationPlan{}
+	current, readErr := os.ReadFile(path)
+	plan.fragmentChanged = readErr != nil || !bytes.Equal(current, updated)
+	for _, mp := range paths {
+		m, err := readManifest(mp)
+		if err != nil {
+			return codeConfirmationPlan{}, err
+		}
+		if slices.Contains(m.parts, id) {
+			newHash := sha(updated)
+			if m.fragmentHashes[id] != newHash {
+				m.fragmentHashes[id] = newHash
+				plan.changes = append(plan.changes, codeConfirmationChange{mp, m})
+			}
+		}
+	}
+	return plan, nil
+}
+
+func preflightCodeConfirmation(codex, path, rel string, updated []byte) error {
+	plan, err := codeConfirmationWritePlan(codex, path, rel, updated)
+	if err != nil {
+		return err
+	}
+	if plan.fragmentChanged {
+		if err := checkCodexFileWritable(path); err != nil {
+			return fmt.Errorf("write fragment %s: %w", path, err)
+		}
+	}
+	for _, c := range plan.changes {
+		if err := checkCodexFileWritable(c.path); err != nil {
+			return fmt.Errorf("write manifest %s: %w", c.path, err)
 		}
 	}
 	return nil
