@@ -191,7 +191,7 @@ func countManifestRules(codex string, catalog *manifestCatalog, byName map[strin
 	}
 	rules := 0
 	for id := range parts {
-		raw, err := os.ReadFile(filepath.Join(codex, "frag", filepath.FromSlash(id)+".md"))
+		raw, err := readCodexFile(filepath.Join(codex, "frag", filepath.FromSlash(id)+".md"))
 		if err != nil {
 			return 0, fmt.Errorf("%s: read fragment: %w", id, err)
 		}

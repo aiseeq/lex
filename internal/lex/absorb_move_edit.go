@@ -28,7 +28,7 @@ func collectAbsorbLineOwners(codex string, parts []string, overrides map[string]
 		raw, ok := overrides[path]
 		if !ok {
 			var err error
-			raw, err = os.ReadFile(path)
+			raw, err = readCodexFile(path)
 			if err != nil {
 				return nil, fmt.Errorf("%s: read fragment for purpose check: %w", path, err)
 			}
@@ -114,7 +114,7 @@ func checkAbsorbLostPurpose(codex string, original manifest, plan absorbPlan) er
 			if !slices.Contains(plan.removePaths, path) {
 				continue
 			}
-			raw, err := os.ReadFile(path)
+			raw, err := readCodexFile(path)
 			if err != nil {
 				return fmt.Errorf("%s: read fragment for purpose check: %w", path, err)
 			}
@@ -364,7 +364,7 @@ func buildRepairedAbsorbPlan(codex, selected string, original manifest, units []
 			continue
 		}
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return absorbPlan{}, false, fmt.Errorf("%s: read fragment for purpose repair: %w", path, err)
 		}

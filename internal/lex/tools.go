@@ -59,7 +59,7 @@ type loadedTool struct {
 func loadToolChecker(codex string) (*toolChecker, error) {
 	c := &toolChecker{seen: map[string]bool{}}
 	path := filepath.Join(codex, "tools.json")
-	data, err := os.ReadFile(path)
+	data, err := readCodexFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
 	}
@@ -175,7 +175,7 @@ func (c *toolChecker) checkDiskFragmentsWithWarnings(codex string, references ma
 		if entry.IsDir() || filepath.Ext(path) != ".md" || specialFile(path) {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return err
 		}

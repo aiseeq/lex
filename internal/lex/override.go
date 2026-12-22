@@ -136,7 +136,7 @@ func ConfirmOverrides(codex, fragment string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readCodexFile(path)
 	if err != nil {
 		return fmt.Errorf("read fragment %s: %w", path, err)
 	}
@@ -151,7 +151,7 @@ func ConfirmOverrides(codex, fragment string) error {
 		if links[i].broken {
 			return fmt.Errorf("%s: %s: обрыв связи", path, links[i].target)
 		}
-		links[i].hash, err = overrideTarget(codex, links[i].target, os.ReadFile)
+		links[i].hash, err = overrideTarget(codex, links[i].target, readCodexFile)
 		if err != nil {
 			return fmt.Errorf("%s: %s: %w", path, links[i].target, err)
 		}
@@ -176,7 +176,7 @@ func CountOverrides(codex string) ([]string, error) {
 			return nil, err
 		}
 		for _, id := range m.parts {
-			raw, err := os.ReadFile(filepath.Join(codex, "frag", filepath.FromSlash(id)+".md"))
+			raw, err := readCodexFile(filepath.Join(codex, "frag", filepath.FromSlash(id)+".md"))
 			if err != nil {
 				return nil, fmt.Errorf("read fragment %s: %w", id, err)
 			}
@@ -236,7 +236,7 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 		if d.IsDir() || filepath.Ext(path) != ".md" || specialFile(path) {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return err
 		}

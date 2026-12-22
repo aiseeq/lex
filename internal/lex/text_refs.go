@@ -204,7 +204,7 @@ func loadExternalTextCorpus(codex, outputsUnder string, corpus textCorpus) (text
 		if paths[path] || inCorpus(path) {
 			continue
 		}
-		data, err := os.ReadFile(path)
+		data, err := readCodexFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			warn(path + ": external file for text references not found")
 			continue
@@ -340,7 +340,7 @@ func applyTextRefExceptions(corpus textCorpus, findings []textRefFinding, except
 
 func (r *corpusReader) read(path string) ([]byte, error) {
 	if r.staged == nil {
-		return os.ReadFile(path)
+		return readCodexFile(path)
 	}
 	rel := r.staged.rel(path)
 	if rel != "" {

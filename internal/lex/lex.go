@@ -68,7 +68,7 @@ func snapshotCodexFiles(codex string) (map[string][]byte, error) {
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		body, err := os.ReadFile(path)
+		body, err := readCodexFile(path)
 		if err != nil {
 			return err
 		}
@@ -124,7 +124,7 @@ func validateRefresh(codex, topic string, m manifest) error {
 	for _, id := range m.parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		listed[filepath.Clean(path)] = true
-		b, err := os.ReadFile(path)
+		b, err := readCodexFile(path)
 		if err != nil {
 			problems = append(problems, path+": "+err.Error())
 			continue
@@ -143,7 +143,7 @@ func validateRefresh(codex, topic string, m manifest) error {
 		}
 		if !listed[filepath.Clean(path)] {
 			if !specialFile(path) {
-				b, err := os.ReadFile(path)
+				b, err := readCodexFile(path)
 				if err == nil && fragmentIsRecord(b) {
 					return nil
 				}
@@ -617,7 +617,7 @@ func preflightRefreshWrites(codex, topic, manifestPath string, assessment refres
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		candidate.parts[i] = id
 		candidate.fragmentHashes[id] = sha(body)
-		current, err := os.ReadFile(path)
+		current, err := readCodexFile(path)
 		if err == nil && bytes.Equal(current, body) {
 			continue
 		}
@@ -632,7 +632,7 @@ func preflightRefreshWrites(codex, topic, manifestPath string, assessment refres
 	if err := checkCodexWrite(codex, manifestPath, manifestPath); err != nil {
 		return err
 	}
-	currentManifest, err := os.ReadFile(manifestPath)
+	currentManifest, err := readCodexFile(manifestPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -720,7 +720,7 @@ func topicFragmentIDs(codex, topic string) ([]string, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") || specialFile(path) {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return fmt.Errorf("%s: read topic fragment: %w", path, err)
 		}
@@ -750,7 +750,7 @@ func validateImportedFragmentTargets(codex string, ids []string) error {
 		if specialFile(path) {
 			return fmt.Errorf("%s: %w", path, errSpecialFragment)
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -787,7 +787,7 @@ func protectRefreshFragments(codex, topic string, m manifest, units, permutation
 			continue
 		}
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: read shared fragment: %w", path, err)
 		}
@@ -813,7 +813,7 @@ func protectRefreshFragments(codex, topic string, m manifest, units, permutation
 			continue
 		}
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: read shared fragment: %w", path, err)
 		}
@@ -911,14 +911,14 @@ func writeImportedFragments(codex, topic string, units [][]byte, preservedHeader
 		id := ids[i]
 		parts = append(parts, id)
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		if existing, err := os.ReadFile(path); err == nil && fragmentIsRecord(existing) {
+		if existing, err := readCodexFile(path); err == nil && fragmentIsRecord(existing) {
 			return nil, nil, fmt.Errorf("%s: %w", path, errImportOverRecord)
 		}
 		if err := os.MkdirAll(filepath.Dir(path), directoryMode); err != nil {
 			return nil, nil, fmt.Errorf("%s: create fragment directory: %w", path, err)
 		}
 		body := importedFragmentBody(id, u, matched[i], preservedHeaders)
-		existing, readErr := os.ReadFile(path)
+		existing, readErr := readCodexFile(path)
 		if readErr == nil && reused[id] {
 			hashes[id] = sha(existing)
 			continue
@@ -973,7 +973,7 @@ func reuseMatchingOccupiedFragments(codex, topic string, units [][]byte, ids []s
 			if specialFile(path) {
 				continue
 			}
-			raw, err := os.ReadFile(path)
+			raw, err := readCodexFile(path)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					continue
@@ -1078,7 +1078,7 @@ func readFragmentHeaders(codex string, parts []string) ([]preservedFragmentHeade
 	headers := make([]preservedFragmentHeader, 0, len(parts))
 	for _, id := range parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: read fragment header: %w", path, err)
 		}
@@ -1109,7 +1109,7 @@ func readFragmentHeaders(codex string, parts []string) ([]preservedFragmentHeade
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return err
 		}
@@ -1797,7 +1797,7 @@ func ShellQuoteArg(arg string) string {
 }
 
 func manifestBody(codex string, m manifest) ([]byte, error) {
-	return manifestBodyWithRead(codex, m, os.ReadFile)
+	return manifestBodyWithRead(codex, m, readCodexFile)
 }
 
 func manifestBodyWithRead(codex string, m manifest, read func(string) ([]byte, error)) ([]byte, error) {
@@ -1805,7 +1805,7 @@ func manifestBodyWithRead(codex string, m manifest, read func(string) ([]byte, e
 }
 
 func buildManifestBody(codex string, m manifest) ([]byte, error) {
-	return manifestBodyWithReadMode(codex, m, os.ReadFile, true)
+	return manifestBodyWithReadMode(codex, m, readCodexFile, true)
 }
 
 func manifestBodyWithReadMode(codex string, m manifest, read func(string) ([]byte, error), tolerateHeaderFindings bool) ([]byte, error) {
@@ -2070,7 +2070,7 @@ func updateManifestField(path, key, value string) error {
 }
 
 func updateManifestFieldWithGuard(guard *codexWriteGuard, path, key, value string) error {
-	b, err := os.ReadFile(path)
+	b, err := readCodexFile(path)
 	if err != nil {
 		return fmt.Errorf("%s: read manifest: %w", path, err)
 	}
@@ -2157,7 +2157,7 @@ func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions) error {
 	if err := rejectTextAboveHeader(file, selected, m, actual); err != nil {
 		return err
 	}
-	read := os.ReadFile
+	read := readCodexFile
 	built, err := absorbBuiltBody(codex, target, selected, m, actual, options, catalog)
 	if err != nil {
 		return err
@@ -2206,7 +2206,7 @@ func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions) error {
 func validateFragmentHeaders(codex string, parts []string) error {
 	for _, part := range parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(part)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return fmt.Errorf("%s: read fragment: %w", path, err)
 		}
@@ -2225,7 +2225,7 @@ func listRefreshManifestCatalog(codex string, parts []string) (*manifestCatalog,
 }
 
 func absorbBuiltBody(codex, target, selected string, m manifest, actual []byte, options AbsorbOptions, catalog *manifestCatalog) ([]byte, error) {
-	built, err := manifestBodyWithRead(codex, m, os.ReadFile)
+	built, err := manifestBodyWithRead(codex, m, readCodexFile)
 	if err != nil {
 		return nil, err
 	}
@@ -2350,7 +2350,7 @@ func readPlainPartLayout(codex string, m manifest) (purposeLayout, error) {
 	l := purposeLayout{owners: map[int]string{}}
 	for _, id := range m.parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return l, fmt.Errorf("%s: read fragment for absorb: %w", path, err)
 		}
@@ -2508,7 +2508,7 @@ func absorbPurePartMove(codex, selected string, m manifest, layout purposeLayout
 		id := m.parts[source]
 		updated.parts[at] = id
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return true, fmt.Errorf("%s: read fragment for absorb: %w", path, err)
 		}
@@ -2545,7 +2545,7 @@ func planPurePartMove(codex string, m manifest, layout purposeLayout, actual []b
 	changedOwners := make([]int, 0, len(order))
 	for at, source := range order {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[source])+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return nil, nil, false, false, fmt.Errorf("%s: read fragment for absorb: %w", path, err)
 		}
@@ -2782,6 +2782,20 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 	if err := verifyAbsorbPlan(codex, plan, actual, options.DraftDir, manifestKey(selected), m.out, fileBytes); err != nil {
 		return err
 	}
+	if err := plan.checkWritable(codex, selected, len(lost) > 0); err != nil {
+		return err
+	}
+	for _, old := range lost {
+		if err := saveLostCodeLinks(codex, old); err != nil {
+			return err
+		}
+	}
+	return writeAbsorbPlan(selected, plan, catalog)
+}
+
+// checkWritable checks every file and directory the plan changes, so a refusal
+// leaves the codex as it was.
+func (plan absorbPlan) checkWritable(codex, selected string, codeLinksLost bool) error {
 	for _, edit := range plan.edits {
 		if len(edit.updated) > len(fragmentHeader(edit.updated)) {
 			if err := checkCodexWrite(codex, edit.path, edit.path); err != nil {
@@ -2797,16 +2811,26 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 			if err := checkCodexWrite(codex, fragment.path, fragment.path); err != nil {
 				return err
 			}
+			if err := checkCodexDirWritable(filepath.Dir(fragment.path)); err != nil {
+				return err
+			}
 		}
 	}
-	// The manifest is written last, so check its permission before the first fragment.
+	for _, path := range plan.removePaths {
+		if err := checkCodexFileWritable(path); err != nil {
+			return err
+		}
+		if err := checkCodexDirWritable(filepath.Dir(path)); err != nil {
+			return err
+		}
+	}
 	if err := checkCodexWrite(codex, selected, selected); err != nil {
 		return err
 	}
 	if err := checkCodexFileWritable(selected); err != nil {
 		return err
 	}
-	if len(lost) > 0 {
+	if codeLinksLost {
 		if err := checkCodexWrite(codex, lostCodePath(codex)); err != nil {
 			return err
 		}
@@ -2814,12 +2838,7 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 			return err
 		}
 	}
-	for _, old := range lost {
-		if err := saveLostCodeLinks(codex, old); err != nil {
-			return err
-		}
-	}
-	return writeAbsorbPlan(selected, plan, catalog)
+	return nil
 }
 
 // checkReorder refuses a plan that would leave a unit under another basis or link.
@@ -2850,7 +2869,7 @@ func (plan absorbPlan) ownerFragments(codex string) ([]plannedOwnerFragment, err
 		if !ok {
 			path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 			var err error
-			raw, err = os.ReadFile(path)
+			raw, err = readCodexFile(path)
 			if err != nil {
 				return nil, fmt.Errorf("%s: read fragment for owner check: %w", path, err)
 			}
@@ -2931,7 +2950,7 @@ func verifyAbsorbPlan(codex string, plan absorbPlan, actual []byte, draftDir, ke
 		if data, ok := overrides[path]; ok {
 			return data, nil
 		}
-		return os.ReadFile(path)
+		return readCodexFile(path)
 	}
 	rebuilt, err := manifestBodyWithRead(codex, plan.manifest, read)
 	if err != nil {
@@ -3572,7 +3591,7 @@ func validateOccupiedInsertCandidates(codex, selected, label string, count int, 
 		if specialFile(path) {
 			continue
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -3699,7 +3718,7 @@ func validateAndCollapseRepeatedPartEdits(codex string, parts []string, owners [
 
 func repeatedUneditedCopyRefusal(path string, edit preparedFragmentEdit, occurrence int, bounds [][2]int, deltas []int, additions map[int][]lineHunk, quoteLine int, headerPresent bool, headerAfterLine int) error {
 	start := editedPartStartLine(occurrence, bounds, deltas, additions)
-	raw, err := os.ReadFile(edit.path)
+	raw, err := readCodexFile(edit.path)
 	if err != nil {
 		return fmt.Errorf("%s: %w", edit.path, err)
 	}
@@ -3854,7 +3873,7 @@ func prepareFragmentEdits(codex string, parts []string, bounds [][2]int, owners,
 		if lo < 0 || hi < lo || hi > len(newLines) {
 			return nil, fmt.Errorf("%s: %w", path, errInvalidEditedFragmentLineBounds)
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
@@ -4002,7 +4021,7 @@ func fragmentLineBounds(codex string, parts []string) ([][2]int, error) {
 	start := 0
 	for _, id := range parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
@@ -4724,7 +4743,7 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 			continue
 		}
 		read := func(path string) ([]byte, error) {
-			b, err := os.ReadFile(path)
+			b, err := readCodexFile(path)
 			if err == nil {
 				checkRaw, _, _ := normalizeFragment(b)
 				w, p := checker.checkWithWarnings(path, checkRaw)
@@ -4748,7 +4767,7 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 			problems = append(problems, err.Error())
 			continue
 		}
-		staleWarnings, stale, staleErr := stalePurposeWarnings(codex, entry.path, entry.m, data, body, checker.purpose, os.ReadFile)
+		staleWarnings, stale, staleErr := stalePurposeWarnings(codex, entry.path, entry.m, data, body, checker.purpose, readCodexFile)
 		switch {
 		case errors.Is(staleErr, errPurposeHypothesisUnavailable):
 			// An unbuildable hypothetical output cannot explain the actual mismatch.
@@ -4800,7 +4819,7 @@ func checkDisk(codex, decisionPath string) ([]string, error) {
 			continue
 		}
 		problems = append(problems, diskLinkProblems(m.links, false)...)
-		body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, os.ReadFile, purposeEnabled, decisionPath, codeCache)
+		body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, readCodexFile, purposeEnabled, decisionPath, codeCache)
 		warnings = append(warnings, draftWarnings...)
 		problems = append(problems, missing...)
 		if len(missing) > 0 {
@@ -4814,7 +4833,7 @@ func checkDisk(codex, decisionPath string) ([]string, error) {
 			problems = append(problems, err.Error())
 			continue
 		}
-		staleWarnings, stale, staleErr := stalePurposeWarnings(codex, path, m, data, body, checker.purpose, os.ReadFile)
+		staleWarnings, stale, staleErr := stalePurposeWarnings(codex, path, m, data, body, checker.purpose, readCodexFile)
 		switch {
 		case errors.Is(staleErr, errPurposeHypothesisUnavailable):
 			// An unbuildable hypothetical output cannot explain the actual mismatch.
@@ -5744,7 +5763,7 @@ func (s *stagedPaths) has(path string) bool {
 func (s *stagedPaths) read(path string) ([]byte, error) {
 	rel := s.rel(path)
 	if rel == "" {
-		return os.ReadFile(s.treePath(path))
+		return readCodexFile(s.treePath(path))
 	}
 	sha, ok := s.index[rel]
 	if !ok {
@@ -5766,14 +5785,14 @@ func (s *stagedPaths) read(path string) ([]byte, error) {
 // output - собранный файл из индекса и признак расхождения индекса с диском.
 func (s *stagedPaths) output(path string) ([]byte, bool, error) {
 	if s.rel(path) == "" {
-		data, err := os.ReadFile(s.treePath(path))
+		data, err := readCodexFile(s.treePath(path))
 		return data, false, err
 	}
 	index, err := s.read(path)
 	if err != nil {
 		return nil, false, err
 	}
-	disk, err := os.ReadFile(s.treePath(path))
+	disk, err := readCodexFile(s.treePath(path))
 	if err != nil {
 		return nil, false, fmt.Errorf("%s: %w", path, err)
 	}
@@ -5935,7 +5954,7 @@ func appendOrphanProblem(codex string, referenced map[string]bool) ([]string, er
 	var warnings []string
 	err := walkFragmentFiles(codex, func(path, id string) error {
 		if !referenced[id] {
-			b, err := os.ReadFile(path)
+			b, err := readCodexFile(path)
 			if err == nil {
 				warnings = append(warnings, fragmentHeaderWarnings(path, b)...)
 				b, _, _ = normalizeFragment(b)
@@ -5950,12 +5969,20 @@ func appendOrphanProblem(codex string, referenced map[string]bool) ([]string, er
 	return warnings, err
 }
 
-var errSpecialFragment = errors.New("fragment is not a regular file")
+var errSpecialFragment = errors.New("not a regular file")
 
 // specialFile reports a FIFO, socket or device: opening one can block forever.
 func specialFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir() && !info.Mode().IsRegular()
+}
+
+// readCodexFile refuses a special file instead of waiting on it.
+func readCodexFile(path string) ([]byte, error) {
+	if specialFile(path) {
+		return nil, fmt.Errorf("%s: %w", path, errSpecialFragment)
+	}
+	return os.ReadFile(path)
 }
 
 // followRoot makes WalkDir enter a root that is itself a symlink. Paths passed
@@ -7257,7 +7284,7 @@ func parseManifestLink(line string, m *manifest) (bool, error) {
 }
 
 func readManifest(path string) (manifest, error) {
-	b, err := os.ReadFile(path)
+	b, err := readCodexFile(path)
 	if err != nil {
 		return manifest{}, &manifestError{path: path, err: fmt.Errorf("read manifest: %w", err)}
 	}

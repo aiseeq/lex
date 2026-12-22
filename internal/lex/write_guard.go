@@ -3,6 +3,7 @@ package lex
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,9 @@ import (
 // Refresh uses it before its first write so a later permission error cannot
 // leave already-written fragments or manifests out of sync.
 func checkCodexFileWritable(path string) error {
+	if specialFile(path) {
+		return fmt.Errorf("%s: %w", path, errSpecialFragment)
+	}
 	file, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -22,6 +26,20 @@ func checkCodexFileWritable(path string) error {
 	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("%s: check write permission: %w", path, err)
+	}
+	return nil
+}
+
+// checkCodexDirWritable checks that files can be added to or removed from dir;
+// a missing dir will be created inside its nearest existing parent.
+func checkCodexDirWritable(dir string) error {
+	const writeAndSearch = 0o3
+	err := syscall.Access(dir, writeAndSearch)
+	if errors.Is(err, fs.ErrNotExist) && filepath.Dir(dir) != dir {
+		return checkCodexDirWritable(filepath.Dir(dir))
+	}
+	if err != nil {
+		return fmt.Errorf("%s: check write permission: %w", dir, err)
 	}
 	return nil
 }

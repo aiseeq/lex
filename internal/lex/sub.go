@@ -97,7 +97,7 @@ func Sub(codex, file string, edits []SubEdit) (SubResult, error) {
 	if err != nil {
 		return SubResult{}, err
 	}
-	enabled, err := readPurposeSetting(codex, os.ReadFile)
+	enabled, err := readPurposeSetting(codex, readCodexFile)
 	if err != nil {
 		return SubResult{}, err
 	}
@@ -107,7 +107,7 @@ func Sub(codex, file string, edits []SubEdit) (SubResult, error) {
 		if data, ok := raws[path]; ok {
 			return data, nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := readCodexFile(path)
 		if err != nil {
 			return nil, err
 		}
@@ -741,7 +741,7 @@ func (p subRebuildPlan) read(edited bool) func(string) ([]byte, error) {
 		if data, ok := files[path]; ok {
 			return data, nil
 		}
-		return os.ReadFile(path)
+		return readCodexFile(path)
 	}
 }
 
@@ -779,7 +779,7 @@ func (p subRebuildPlan) rebuild(mp string, m manifest) (subWriteItem, subWriteIt
 		}
 	}
 	m.builtHash = sha(newBuilt)
-	manifestOld, err := os.ReadFile(mp)
+	manifestOld, err := readCodexFile(mp)
 	if err != nil {
 		return subWriteItem{}, subWriteItem{}, fmt.Errorf("%s: %w", mp, err)
 	}

@@ -250,7 +250,7 @@ func processQuoteManifest(codex string, entry *selectedManifestUnder, tree strin
 	var skips []quoteSkip
 	for _, id := range m.parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return quoteOutput{}, nil, skips, fmt.Errorf("%s: %w", path, err)
 		}

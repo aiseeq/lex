@@ -10,24 +10,45 @@ import (
 	"time"
 )
 
-// Absorb checks every file it will change before the first write.
+// Absorb checks every file and directory it will change before the first write.
 func TestAbsorbRefusesReadOnlyFilesBeforeWriting(t *testing.T) {
-	for name, readOnly := range map[string]func(codex string, m manifest) string{
-		"manifest":      func(codex string, _ manifest) string { return manifestOf(t, codex, "rules.md") },
-		"last fragment": func(codex string, m manifest) string { return overridePath(codex, m.parts[1]) },
+	fragment := func(n int) func(string, manifest) string {
+		return func(codex string, m manifest) string { return overridePath(codex, m.parts[n]) }
+	}
+	const edited = "- Читай вслух.\n\n- Пиши вслух.\n"
+	for name, test := range map[string]struct {
+		path func(codex string, m manifest) string
+		mode os.FileMode
+		text string
+	}{
+		"manifest":      {func(codex string, _ manifest) string { return manifestOf(t, codex, "rules.md") }, 0o444, edited},
+		"last fragment": {fragment(1), 0o444, edited},
+		"removed":       {fragment(1), 0o444, "- Читай.\n"},
+		"directory": {func(codex string, m manifest) string { return filepath.Dir(overridePath(codex, m.parts[0])) },
+			0o555, "- Читай вслух.\n\n- Пиши.\n\n- Думай.\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			codex, out, m := ownerFixture(t, "- Читай.\n\n- Пиши.\n", "книга", "ручка")
-			if err := os.Chmod(readOnly(codex, m), 0o444); err != nil {
+			path := test.path(codex, m)
+			info, err := os.Stat(path)
+			if err != nil {
 				t.Fatal(err)
 			}
-			mustWrite(t, out, []byte("- Читай вслух.\n\n- Пиши вслух.\n"))
+			if err := os.Chmod(path, test.mode); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(path, info.Mode()); err != nil {
+					t.Error(err)
+				}
+			})
+			mustWrite(t, out, []byte(test.text))
 			before := writerFileHashes(t, codex)
-			if err := Absorb(codex, out, AbsorbOptions{}); !errors.Is(err, fs.ErrPermission) {
-				t.Fatalf("absorb = %v; want a permission refusal", err)
+			if err := Absorb(codex, out, AbsorbOptions{Force: true}); !errors.Is(err, fs.ErrPermission) {
+				t.Errorf("absorb = %v; want a permission refusal", err)
 			}
 			if !mapsEqual(before, writerFileHashes(t, codex)) {
-				t.Fatal("refused absorb changed codex files")
+				t.Error("refused absorb changed codex files")
 			}
 		})
 	}
@@ -52,6 +73,21 @@ func TestCommandsDoNotOpenFIFOInFrag(t *testing.T) {
 				t.Errorf("import over a FIFO = %v; want %v", err, errSpecialFragment)
 			}
 			return nil
+		},
+		"confirm": func(codex, _ string) error { return ConfirmCodeLinks(codex, "rules.md/pipe.md") },
+		"listed": func(codex, out string) error {
+			path := overridePath(codex, mustReadManifest(t, manifestOf(t, codex, "rules.md")).parts[1])
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			if err := syscall.Mkfifo(path, 0o644); err != nil {
+				return err
+			}
+			err := Absorb(codex, out, AbsorbOptions{})
+			if !errors.Is(err, errSpecialFragment) {
+				t.Errorf("absorb of a listed FIFO = %v; want %v", err, errSpecialFragment)
+			}
+			return Build(codex, false)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -93,7 +93,7 @@ func refuseChangedFragmentOwners(codex, operation string, parts []string, planne
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return fmt.Errorf("%s refused before writing: cannot read fragment %s to check owners: %w", operation, id, err)
 		}
@@ -432,7 +432,7 @@ func (plan absorbPlan) checkPermutation(codex string, m manifest) error {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		raw, ok := overrides[path]
 		if !ok {
-			raw, err = os.ReadFile(path)
+			raw, err = readCodexFile(path)
 			if err != nil {
 				return fmt.Errorf("%s: read fragment for permutation check: %w", path, err)
 			}
@@ -476,7 +476,7 @@ func (plan absorbPlan) confirmsRuleDeletion(codex string, parts []string) (bool,
 	oldCount, newCount := 0, 0
 	for _, id := range parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return false, fmt.Errorf("%s: check rule deletion: %w", path, err)
 		}

@@ -228,14 +228,14 @@ func diskRecordWarnings(codex string, referenced map[string]bool, cache codeTarg
 		if referenced[id] {
 			return nil
 		}
-		b, err := os.ReadFile(path)
+		b, err := readCodexFile(path)
 		if err != nil {
 			return err
 		}
 		b, _, _ = normalizeFragment(b)
 		if fragmentIsRecord(b) {
 			warnings = append(warnings, codeLinkWarnings(path, b, cache)...)
-			warnings = append(warnings, overrideWarnings(codex, id, b, os.ReadFile)...)
+			warnings = append(warnings, overrideWarnings(codex, id, b, readCodexFile)...)
 		}
 		return nil
 	})
@@ -245,7 +245,7 @@ func diskRecordWarnings(codex string, referenced map[string]bool, cache codeTarg
 func lostCodePath(codex string) string { return filepath.Join(codex, "code-link-debt.json") }
 
 func readLostCodeLinks(codex string) ([]lostCodeLink, error) {
-	b, err := os.ReadFile(lostCodePath(codex))
+	b, err := readCodexFile(lostCodePath(codex))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -306,7 +306,7 @@ func CodeDebt(codex string) ([]string, error) {
 		if d.IsDir() || filepath.Ext(path) != ".md" || specialFile(path) {
 			return nil
 		}
-		b, err := os.ReadFile(path)
+		b, err := readCodexFile(path)
 		if err != nil {
 			return err
 		}
@@ -327,7 +327,7 @@ func ConfirmCodeLinks(codex, fragment string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readCodexFile(path)
 	if err != nil {
 		return fmt.Errorf("read fragment %s: %w", path, err)
 	}
@@ -469,7 +469,7 @@ func codeConfirmationWritePlan(codex, path, rel string, updated []byte) (codeCon
 	}
 	id := strings.TrimSuffix(filepath.ToSlash(rel), ".md")
 	plan := codeConfirmationPlan{}
-	current, readErr := os.ReadFile(path)
+	current, readErr := readCodexFile(path)
 	plan.fragmentChanged = readErr != nil || !bytes.Equal(current, updated)
 	for _, mp := range paths {
 		m, err := readManifest(mp)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -87,7 +86,7 @@ func insertPurposeLine(body []byte, purpose string) []byte {
 	return result
 }
 
-func diskPurposeSetting(codex string) (bool, error) { return readPurposeSetting(codex, os.ReadFile) }
+func diskPurposeSetting(codex string) (bool, error) { return readPurposeSetting(codex, readCodexFile) }
 
 func prepareRefreshPurpose(codex string, m manifest, data []byte) (bool, []byte, error) {
 	enabled, err := diskPurposeSetting(codex)
@@ -161,7 +160,7 @@ type purposeLayout struct {
 func rejectStalePurposes(codex string, m manifest, actual []byte) error {
 	for _, id := range m.parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := os.ReadFile(path)
+		raw, err := readCodexFile(path)
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
@@ -179,7 +178,7 @@ func rejectStalePurposes(codex string, m manifest, actual []byte) error {
 }
 
 func readPurposeLayout(codex string, m manifest) (purposeLayout, error) {
-	return readPurposeLayoutWithRead(codex, m, os.ReadFile)
+	return readPurposeLayoutWithRead(codex, m, readCodexFile)
 }
 
 func readPurposeLayoutWithRead(codex string, m manifest, read func(string) ([]byte, error)) (purposeLayout, error) {
