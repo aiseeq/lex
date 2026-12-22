@@ -96,12 +96,11 @@ func refuseChangedFragmentOwners(codex, operation string, parts []string, planne
 			return fmt.Errorf("%s refused before writing: cannot read fragment %s to check owners: %w", operation, id, err)
 		}
 		// Loose Markdown files need not be lex fragments.
-		body, basis, err := fragmentOwner(raw)
-		if err != nil {
-			continue
-		}
-		addOwner(body, basis)
-		if slices.Contains(parts, id) {
+		if body, basis, err := fragmentOwner(raw); err == nil {
+			addOwner(body, basis)
+			if !slices.Contains(parts, id) {
+				continue
+			}
 			for _, unit := range split(body) {
 				if len(bytes.TrimSpace(unit)) > 0 {
 					addOwner(unit, basis)
