@@ -46,28 +46,39 @@ func ownerTextKey(body []byte) string {
 	return string(bytes.TrimRight(key, "\r\n"))
 }
 
-func fragmentOwner(raw []byte) (key, basis string, err error) {
+func fragmentOwner(raw []byte) (body []byte, basis string, err error) {
 	raw, _, _ = normalizeFragment(raw)
-	body, err := fragmentBody(raw)
+	body, err = fragmentBody(raw)
 	if err != nil {
-		return "", "", err
+		return nil, "", err
 	}
 	bases := fragmentHeaderValues(raw)["основание"]
 	if len(bases) != 1 {
-		return "", "", errors.New("invalid fragment header: expected one основание field")
+		return nil, "", errors.New("invalid fragment header: expected one основание field")
 	}
-	return ownerTextKey(body), bases[0], nil
+	return body, bases[0], nil
 }
 
 // Repeated text can keep any of its previous bases. Include an empty basis
 // in the set so that unowned text is distinguishable from entirely new text.
-func refuseChangedFragmentOwners(codex, operation string, planned []plannedOwnerFragment, catalog *manifestCatalog) error {
+//
+// Refresh splits its own fragments into blocks and can hand a block to another
+// of their headers, so blocks of parts count too. An equal block elsewhere,
+// such as a heading of a record, did not move and is not an owner.
+func refuseChangedFragmentOwners(codex, operation string, parts []string, planned []plannedOwnerFragment, catalog *manifestCatalog) error {
 	// Combine manifest IDs (including paths through symlinks) with loose files.
 	ids, err := occupiedFragmentIDs(codex, catalog, true)
 	if err != nil {
 		return err
 	}
 	owners := make(map[string]map[string]bool)
+	addOwner := func(body []byte, basis string) {
+		key := ownerTextKey(body)
+		if owners[key] == nil {
+			owners[key] = make(map[string]bool)
+		}
+		owners[key][basis] = true
+	}
 	for id := range ids {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		info, err := os.Stat(path)
@@ -85,22 +96,28 @@ func refuseChangedFragmentOwners(codex, operation string, planned []plannedOwner
 			return fmt.Errorf("%s refused before writing: cannot read fragment %s to check owners: %w", operation, id, err)
 		}
 		// Loose Markdown files need not be lex fragments.
-		if key, basis, err := fragmentOwner(raw); err == nil {
-			if owners[key] == nil {
-				owners[key] = make(map[string]bool)
+		body, basis, err := fragmentOwner(raw)
+		if err != nil {
+			continue
+		}
+		addOwner(body, basis)
+		if slices.Contains(parts, id) {
+			for _, unit := range split(body) {
+				if len(bytes.TrimSpace(unit)) > 0 {
+					addOwner(unit, basis)
+				}
 			}
-			owners[key][basis] = true
 		}
 	}
 	for _, fragment := range planned {
-		key, basis, err := fragmentOwner(fragment.raw)
+		body, basis, err := fragmentOwner(fragment.raw)
 		if err != nil {
 			return fmt.Errorf("%s: check planned fragment owner: %w", fragment.id, err)
 		}
 		if basis == "" {
 			continue
 		}
-		if previous := owners[key]; previous != nil && !previous[basis] {
+		if previous := owners[ownerTextKey(body)]; previous != nil && !previous[basis] {
 			return fmt.Errorf("%s: %s %w %q to existing text from a different fragment; %s refused before writing", fragment.id, operation, errFragmentOwner, basis, operation)
 		}
 	}

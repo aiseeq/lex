@@ -567,7 +567,7 @@ func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data 
 		return preparedManifestImport{}, false, fmt.Errorf("%s: source changed; re-import with --refresh", abs)
 	}
 	preservedHeaders, units := assessment.headers, assessment.units
-	planned, err := planRefreshFragments(codex, topic, assessment, catalog)
+	planned, err := planRefreshFragments(codex, topic, old.parts, assessment, catalog)
 	if err != nil {
 		return preparedManifestImport{}, false, err
 	}
@@ -583,7 +583,7 @@ func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data 
 // planRefreshFragments plans the bodies that status and refresh both check,
 // after separator protection and header matching and before refresh removes
 // any private fragments.
-func planRefreshFragments(codex, topic string, assessment refreshAssessment, catalog *manifestCatalog) ([]plannedOwnerFragment, error) {
+func planRefreshFragments(codex, topic string, parts []string, assessment refreshAssessment, catalog *manifestCatalog) ([]plannedOwnerFragment, error) {
 	units, headers := assessment.units, assessment.headers
 	ids, matched, _ := matchImportedHeaders(topic, units, headers)
 	if err := validateImportedFragmentTargets(codex, ids); err != nil {
@@ -601,7 +601,7 @@ func planRefreshFragments(codex, topic string, assessment refreshAssessment, cat
 	for i, id := range ids {
 		planned[i] = plannedOwnerFragment{id: id, raw: importedFragmentBody(id, units[i], matched[i], headers)}
 	}
-	return planned, refuseChangedFragmentOwners(codex, "refresh", planned, catalog)
+	return planned, refuseChangedFragmentOwners(codex, "refresh", parts, planned, catalog)
 }
 
 func preflightRefreshWrites(codex, topic, manifestPath string, assessment refreshAssessment, planned []plannedOwnerFragment, old manifest, outputData []byte, links []outputLink) error {
@@ -2766,7 +2766,7 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 	if err != nil {
 		return err
 	}
-	if err := refuseChangedFragmentOwners(codex, "absorb", planned, catalog); err != nil {
+	if err := refuseChangedFragmentOwners(codex, "absorb", m.parts, planned, catalog); err != nil {
 		return err
 	}
 	if err := verifyAbsorbPlan(codex, plan, actual, options.DraftDir, manifestKey(selected), m.out, fileBytes); err != nil {
@@ -6055,7 +6055,7 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 	}
 	var planErr error
 	if refreshErr == nil && !assessment.noChange {
-		_, planErr = planRefreshFragments(codex, manifestKey(manifestPath), assessment, catalog)
+		_, planErr = planRefreshFragments(codex, manifestKey(manifestPath), m.parts, assessment, catalog)
 		if wouldLoseBasis(planErr) {
 			entry.Refusal = pathDetail(m.out, planErr.Error())
 			return nil

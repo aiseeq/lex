@@ -300,6 +300,52 @@ func TestFinalOwnerCheckBodyLines(t *testing.T) {
 }
 
 // Entries that hold no fragments must not block refresh or absorb.
+// A hand-merged fragment holds two blocks; refresh splits them again.
+func TestFinalOwnerCheckBlocksOfOneFragment(t *testing.T) {
+	const read, write, run = "- Читай.\n", "- Пиши.\n", "- Беги.\n"
+	for _, tc := range []struct {
+		name, updated string
+		bases         [2]string
+		refuse        bool
+	}{
+		{"second block takes foreign basis", read + write, [2]string{"книга", "ручка"}, true},
+		{"second block of unowned fragment", read + write, [2]string{"", "ручка"}, true},
+		{"same basis", read + write, [2]string{"книга", "книга"}, false},
+		{"foreign basis is empty", read + write, [2]string{"книга", ""}, false},
+		{"foreign text deleted with block", read + run, [2]string{"книга", "ручка"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			codex, out, m := ownerFixture(t, read+run, tc.bases[0], tc.bases[1])
+			path := overridePath(codex, m.parts[0])
+			raw := append(mustRead(t, path), write...)
+			mustWrite(t, path, raw)
+			source := []byte(read + write + run)
+			mustWrite(t, out, source)
+			m.fragmentHashes[m.parts[0]] = sha(raw)
+			m.hash, m.builtHash = sha(source), sha(source)
+			if err := writeManifest(manifestOf(t, codex, "rules.md"), m, m.links); err != nil {
+				t.Fatal(err)
+			}
+			checkOwnerOperation(t, "refresh", codex, out, tc.updated, tc.refuse)
+		})
+	}
+}
+
+func TestFinalOwnerCheckIgnoresBlocksOfRecord(t *testing.T) {
+	for _, operation := range []string{"refresh", "absorb"} {
+		t.Run(operation, func(t *testing.T) {
+			codex, out, _ := ownerFixture(t, "## Старое\n", "книга")
+			record := "---\nid: archive/note\nцель: \nоснование: ручка\nснять_когда: \nзапись: true\n---\n## Общее\n\n- Иное.\n"
+			path := overridePath(codex, "archive/note")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, path, []byte(record))
+			checkOwnerOperation(t, operation, codex, out, "## Общее\n", false)
+		})
+	}
+}
+
 func TestFinalOwnerCheckIgnoresForeignEntries(t *testing.T) {
 	for _, operation := range []string{"refresh", "absorb"} {
 		for _, tc := range []struct{ name, dir, link, target string }{
