@@ -233,7 +233,7 @@ func rewriteOverridesAfterRefresh(codex, topic string, units [][]byte, old []pre
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || filepath.Ext(path) != ".md" {
+		if d.IsDir() || filepath.Ext(path) != ".md" || specialFile(path) {
 			return nil
 		}
 		raw, err := os.ReadFile(path)

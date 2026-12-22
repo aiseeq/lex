@@ -142,9 +142,11 @@ func validateRefresh(codex, topic string, m manifest) error {
 			return nil
 		}
 		if !listed[filepath.Clean(path)] {
-			b, err := os.ReadFile(path)
-			if err == nil && fragmentIsRecord(b) {
-				return nil
+			if !specialFile(path) {
+				b, err := os.ReadFile(path)
+				if err == nil && fragmentIsRecord(b) {
+					return nil
+				}
 			}
 			problems = append(problems, path+": fragment is not listed in manifest")
 		}
@@ -715,7 +717,7 @@ func topicFragmentIDs(codex, topic string) ([]string, error) {
 		if err != nil {
 			return fmt.Errorf("%s: list topic fragments: %w", path, err)
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") || specialFile(path) {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
@@ -745,6 +747,9 @@ func topicFragmentIDs(codex, topic string) ([]string, error) {
 func validateImportedFragmentTargets(codex string, ids []string) error {
 	for _, id := range ids {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		if specialFile(path) {
+			return fmt.Errorf("%s: %w", path, errSpecialFragment)
+		}
 		raw, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -895,6 +900,9 @@ func writeImportedFragments(codex, topic string, units [][]byte, preservedHeader
 	}
 	for _, id := range ids {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		if specialFile(path) {
+			return nil, nil, fmt.Errorf("%s: %w", path, errSpecialFragment)
+		}
 		if err := checkCodexWrite(codex, path, path); err != nil {
 			return nil, nil, err
 		}
@@ -962,6 +970,9 @@ func reuseMatchingOccupiedFragments(codex, topic string, units [][]byte, ids []s
 				continue
 			}
 			path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+			if specialFile(path) {
+				continue
+			}
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
@@ -2776,6 +2787,9 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 			if err := checkCodexWrite(codex, edit.path, edit.path); err != nil {
 				return err
 			}
+			if err := checkCodexFileWritable(edit.path); err != nil {
+				return err
+			}
 		}
 	}
 	for _, fragments := range plan.fragments {
@@ -2785,11 +2799,18 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 			}
 		}
 	}
+	// The manifest is written last, so check its permission before the first fragment.
 	if err := checkCodexWrite(codex, selected, selected); err != nil {
+		return err
+	}
+	if err := checkCodexFileWritable(selected); err != nil {
 		return err
 	}
 	if len(lost) > 0 {
 		if err := checkCodexWrite(codex, lostCodePath(codex)); err != nil {
+			return err
+		}
+		if err := checkCodexFileWritable(lostCodePath(codex)); err != nil {
 			return err
 		}
 	}
@@ -3548,6 +3569,9 @@ func validateOccupiedInsertCandidates(codex, selected, label string, count int, 
 			return nil
 		}
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		if specialFile(path) {
+			continue
+		}
 		raw, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -5926,6 +5950,14 @@ func appendOrphanProblem(codex string, referenced map[string]bool) ([]string, er
 	return warnings, err
 }
 
+var errSpecialFragment = errors.New("fragment is not a regular file")
+
+// specialFile reports a FIFO, socket or device: opening one can block forever.
+func specialFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && !info.Mode().IsRegular()
+}
+
 // followRoot makes WalkDir enter a root that is itself a symlink. Paths passed
 // to the callback stay under the unresolved root.
 func followRoot(root string) string { return root + string(filepath.Separator) }
@@ -5936,7 +5968,7 @@ func walkFragmentFiles(codex string, visit func(path, id string) error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || filepath.Ext(path) != ".md" {
+		if d.IsDir() || filepath.Ext(path) != ".md" || specialFile(path) {
 			return nil
 		}
 		rel, err := filepath.Rel(root, path)

@@ -172,7 +172,7 @@ func (c *toolChecker) checkDiskFragmentsWithWarnings(codex string, references ma
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() || filepath.Ext(path) != ".md" {
+		if entry.IsDir() || filepath.Ext(path) != ".md" || specialFile(path) {
 			return nil
 		}
 		raw, err := os.ReadFile(path)

@@ -303,7 +303,7 @@ func CodeDebt(codex string) ([]string, error) {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || filepath.Ext(path) != ".md" {
+		if d.IsDir() || filepath.Ext(path) != ".md" || specialFile(path) {
 			return nil
 		}
 		b, err := os.ReadFile(path)
