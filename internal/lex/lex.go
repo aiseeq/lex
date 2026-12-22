@@ -3506,8 +3506,7 @@ func occupiedFragmentIDs(codex string, catalog *manifestCatalog, followDirLinks 
 					return nil
 				}
 				linkedDirs = append(linkedDirs, info)
-				// The trailing separator makes WalkDir follow the link.
-				return filepath.WalkDir(path+string(filepath.Separator), visit)
+				return filepath.WalkDir(followRoot(path), visit)
 			case err != nil:
 				// A link without a target leads to no fragments.
 				return nil
@@ -5864,9 +5863,13 @@ func appendOrphanProblem(codex string, referenced map[string]bool) ([]string, er
 	return warnings, err
 }
 
+// followRoot makes WalkDir enter a root that is itself a symlink. Paths passed
+// to the callback stay under the unresolved root.
+func followRoot(root string) string { return root + string(filepath.Separator) }
+
 func walkFragmentFiles(codex string, visit func(path, id string) error) error {
 	root := filepath.Join(codex, "frag")
-	return filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+	return filepath.WalkDir(followRoot(root), func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}

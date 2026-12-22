@@ -299,7 +299,7 @@ func CodeDebt(codex string) ([]string, error) {
 	for _, link := range lost {
 		result = append(result, fmt.Sprintf("%s: code link %s lost", link.Fragment, link.Target))
 	}
-	err = filepath.WalkDir(filepath.Join(codex, "frag"), func(path string, d os.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(followRoot(filepath.Join(codex, "frag")), func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
