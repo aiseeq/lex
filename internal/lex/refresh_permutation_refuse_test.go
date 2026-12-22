@@ -368,6 +368,7 @@ func TestReorderKeepsIncomingLinkTarget(t *testing.T) {
 		{"refresh behind a linked frag", "refresh", "- Пиши.\n\n- Читай.\n", false, true, true},
 		{"absorb moves whole fragments", "absorb", "- Пиши.\n\n- Читай.\n", false, false, false},
 		{"refresh takes a block from the target", "refresh", "- Читай.\n- Беги.\n- Пиши.\n", true, false, true},
+		{"refresh returns the last target under its id", "refresh", "- Читай.\n\n- Беги.\n\n- Пиши.\n", true, false, false},
 		{"absorb takes a block from the target", "absorb", "- Читай.\n- Беги.\n- Пиши.\n", true, false, true},
 		{"absorb swaps blocks inside the target", "absorb", "- Пиши.\n- Читай.\n- Беги.\n", true, false, false},
 	} {
@@ -378,7 +379,11 @@ func TestReorderKeepsIncomingLinkTarget(t *testing.T) {
 			} else {
 				codex, out, _ = ownerFixture(t, "- Читай.\n\n- Пиши.\n", "", "")
 			}
-			target := mustReadManifest(t, manifestOf(t, codex, "rules.md")).parts[0]
+			parts := mustReadManifest(t, manifestOf(t, codex, "rules.md")).parts
+			target := parts[0]
+			if strings.Contains(tc.name, "last target") {
+				target = parts[len(parts)-1]
+			}
 			amend := filepath.Join(filepath.Dir(out), "amend.md")
 			mustWrite(t, amend, []byte("- Поправка.\n"))
 			if err := ImportWithOptions(codex, amend, ImportOptions{Home: filepath.Dir(codex)}); err != nil {

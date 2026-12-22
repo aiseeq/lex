@@ -816,7 +816,13 @@ func protectRefreshFragments(codex, topic string, m manifest, units, permutation
 			return nil, nil, fmt.Errorf("%s: refresh would change a fragment shared with %s; run `lex absorb --codex %s %s`", m.out, strings.Join(others, ", "), ShellQuoteArg(codex), ShellQuoteArg(m.out))
 		}
 	}
-	_, permutationMatched, _ := matchImportedHeaders(topic, permutationUnits, headers)
+	permutationIDs, permutationMatched, _ := matchImportedHeaders(topic, permutationUnits, headers)
+	for i, id := range permutationIDs {
+		// An empty header need not match when its id returns; links follow the id.
+		if permutationMatched[i] < 0 {
+			permutationMatched[i] = slices.IndexFunc(headers, func(old preservedFragmentHeader) bool { return old.id == id && !old.hasValues })
+		}
+	}
 	permutationRefusal := refreshPermutationRefusal("refresh", m.out, headers, permutationMatched, permutation)
 	if len(units) == len(headers) {
 		return units, permutationRefusal, checkRefreshHeaderLoss(codex, m.out, headers, used)
@@ -4126,20 +4132,43 @@ func codexSharedForceHintDetailed(codex string, m manifest, built, actual []byte
 	return flag, hint, err
 }
 
-// absorbKeepsReorder reports whether absorb accepts a reorder that refresh
-// refuses, with the flags it needs.
-func absorbKeepsReorder(codex string, m manifest, built, actual []byte, catalog *manifestCatalog) (flag, hint string, ok bool) {
-	flag, hint, plan, err := planSharedForceHint(codex, m, built, actual, catalog)
-	if err != nil {
-		return "", "", false
+// adviseRefusedRefresh names absorb for a reorder that refresh refuses, or the
+// refusal itself when absorb would not keep the bases either.
+func (entry *StatusEntry) adviseRefusedRefresh(codex, target string, m manifest, built, actual []byte, fragmentsChanged bool, catalog *manifestCatalog, refusal error) {
+	if errors.Is(refusal, errRefreshPermutation) && !fragmentsChanged {
+		if flag, hint, err := planReorderAbsorb(codex, m, built, actual, catalog); err == nil {
+			entry.Command = "lex absorb" + flag + " --codex " + target
+			entry.SharedHint = hint
+			return
+		}
 	}
-	if plan == nil { // whole fragments move with their headers
-		return flag, hint, true
+	entry.Refusal = pathDetail(m.out, refusal.Error())
+}
+
+// planReorderAbsorb returns the flags absorb needs to keep a reorder, or its refusal.
+func planReorderAbsorb(codex string, m manifest, built, actual []byte, catalog *manifestCatalog) (flag, hint string, err error) {
+	manifestPath, _, err := catalog.findOutputManifest(m.out)
+	if err != nil {
+		return "", "", err
+	}
+	// Absorb writes fragments before the manifest, so a read-only file would stop it halfway.
+	paths := []string{manifestPath}
+	for _, id := range m.parts {
+		paths = append(paths, filepath.Join(codex, "frag", filepath.FromSlash(id)+".md"))
+	}
+	for _, path := range paths {
+		if err := checkCodexFileWritable(path); err != nil {
+			return "", "", err
+		}
+	}
+	flag, hint, plan, err := planSharedForceHint(codex, m, built, actual, catalog)
+	if err != nil || plan == nil { // a nil plan moves whole fragments with their headers
+		return flag, hint, err
 	}
 	if _, err := plan.checkHeaderLoss(codex, m.parts, false); err != nil {
-		return "", "", false
+		return "", "", err
 	}
-	return flag, hint, plan.checkReorder(codex, m, catalog) == nil
+	return flag, hint, plan.checkReorder(codex, m, catalog)
 }
 
 // planSharedForceHint returns a nil plan when absorb only moves whole private fragments.
@@ -6094,14 +6123,7 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 	if refreshErr == nil && !assessment.noChange {
 		_, planErr = planRefreshFragments(codex, manifestKey(manifestPath), m.parts, assessment, catalog)
 		if wouldLoseBasis(planErr) {
-			if errors.Is(planErr, errRefreshPermutation) && !fragmentsChanged {
-				if sharedFlag, sharedHint, ok := absorbKeepsReorder(codex, m, want, actual, catalog); ok {
-					entry.Command = "lex absorb" + sharedFlag + " --codex " + target
-					entry.SharedHint = sharedHint
-					return nil
-				}
-			}
-			entry.Refusal = pathDetail(m.out, planErr.Error())
+			entry.adviseRefusedRefresh(codex, target, m, want, actual, fragmentsChanged, catalog, planErr)
 			return nil
 		}
 	}
