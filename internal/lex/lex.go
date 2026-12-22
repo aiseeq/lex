@@ -161,6 +161,7 @@ func validateRefresh(codex, topic string, m manifest) error {
 }
 
 var errRefreshHeaderLoss = errors.New("refresh would discard a fragment header")
+var errImportOverRecord = errors.New("imported fragment would overwrite a record")
 var errAbsorbHeaderLoss = errors.New("this change would discard non-empty fragment header fields")
 
 type refreshAssessment struct {
@@ -511,13 +512,14 @@ func importDataWithLinks(codex, abs, rel string, data []byte, refresh bool, link
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: %w", manifestPath, err)
 	} else {
+		// Refresh makes the same check before it removes any fragment.
+		if err := checkCodexWrite(codex, manifestPath, manifestPath); err != nil {
+			return err
+		}
 		primaryImport = true
 	}
 	if units == nil {
 		units = split(data)
-	}
-	if err := checkCodexWrite(codex, manifestPath, manifestPath); err != nil {
-		return err
 	}
 	parts, hashes, orphanCandidates, err := writeFragmentsForImport(codex, topic, units, preservedHeaders, primaryImport)
 	if err != nil {
@@ -623,6 +625,10 @@ func preflightRefreshWrites(codex, topic, manifestPath string, assessment refres
 		if err := checkCodexFileWritable(path); err != nil {
 			return err
 		}
+	}
+	// The manifest is written last. Its guard must refuse before any fragment is removed.
+	if err := checkCodexWrite(codex, manifestPath, manifestPath); err != nil {
+		return err
 	}
 	currentManifest, err := os.ReadFile(manifestPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -750,7 +756,7 @@ func validateImportedFragmentTargets(codex string, ids []string) error {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		if fragmentIsRecord(raw) {
-			return fmt.Errorf("%s: imported fragment would overwrite a record", path)
+			return fmt.Errorf("%s: %w", path, errImportOverRecord)
 		}
 	}
 	return nil
@@ -892,7 +898,7 @@ func writeImportedFragments(codex, topic string, units [][]byte, preservedHeader
 		parts = append(parts, id)
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
 		if existing, err := os.ReadFile(path); err == nil && fragmentIsRecord(existing) {
-			return nil, nil, fmt.Errorf("%s: imported fragment would overwrite a record", path)
+			return nil, nil, fmt.Errorf("%s: %w", path, errImportOverRecord)
 		}
 		if err := os.MkdirAll(filepath.Dir(path), directoryMode); err != nil {
 			return nil, nil, fmt.Errorf("%s: create fragment directory: %w", path, err)
@@ -3404,7 +3410,7 @@ type plannedFragment struct {
 func planInsertedFragments(codex, selected string, parts []string, additions map[int][]lineHunk, newLines [][]byte, catalog *manifestCatalog) (map[int][]plannedFragment, error) {
 	created := make(map[int][]plannedFragment)
 	counts := insertedFragmentCounts(parts)
-	occupied, err := occupiedFragmentIDs(codex, catalog)
+	occupied, err := occupiedFragmentIDs(codex, catalog, false)
 	if err != nil {
 		return nil, err
 	}
@@ -3468,7 +3474,7 @@ func parseFragmentNumber(text string) (int, bool) {
 	return n, len(text) > 0
 }
 
-func occupiedFragmentIDs(codex string, catalog *manifestCatalog) (map[string]bool, error) {
+func occupiedFragmentIDs(codex string, catalog *manifestCatalog, followDirLinks bool) (map[string]bool, error) {
 	occupied := make(map[string]bool)
 	if catalog != nil {
 		for _, path := range catalog.paths {
@@ -3482,9 +3488,30 @@ func occupiedFragmentIDs(codex string, catalog *manifestCatalog) (map[string]boo
 		}
 	}
 	fragRoot := resolvePath(filepath.Join(codex, "frag"))
-	err := filepath.WalkDir(fragRoot, func(path string, entry os.DirEntry, walkErr error) error {
+	var linkedDirs []fs.FileInfo
+	var visit fs.WalkDirFunc
+	visit = func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if followDirLinks && entry.Type()&os.ModeSymlink != 0 {
+			info, err := os.Stat(path)
+			switch {
+			case errors.Is(err, fs.ErrPermission):
+				// Like a closed directory inside frag, it may hide an owner.
+				return fmt.Errorf("cannot read fragment %s to check owners: %w", strings.TrimSuffix(entry.Name(), ".md"), err)
+			case err == nil && info.IsDir():
+				// Visit each target once, even when a link points to an ancestor.
+				if slices.ContainsFunc(linkedDirs, func(prev fs.FileInfo) bool { return os.SameFile(prev, info) }) {
+					return nil
+				}
+				linkedDirs = append(linkedDirs, info)
+				// The trailing separator makes WalkDir follow the link.
+				return filepath.WalkDir(path+string(filepath.Separator), visit)
+			case err != nil:
+				// A link without a target leads to no fragments.
+				return nil
+			}
 		}
 		if entry.IsDir() || filepath.Ext(path) != ".md" {
 			return nil
@@ -3495,7 +3522,8 @@ func occupiedFragmentIDs(codex string, catalog *manifestCatalog) (map[string]boo
 		}
 		occupied[strings.TrimSuffix(filepath.ToSlash(rel), ".md")] = true
 		return nil
-	})
+	}
+	err := filepath.WalkDir(fragRoot, visit)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("%s: list fragments: %w", fragRoot, err)
 	}
@@ -5997,6 +6025,11 @@ func statusFileChanged(actual []byte, manifestPath string, m manifest) bool {
 	return sha(source) != m.hash
 }
 
+// wouldLoseBasis reports plan refusals that absorb shares with refresh.
+func wouldLoseBasis(planErr error) bool {
+	return errors.Is(planErr, errRefreshPermutation) || errors.Is(planErr, errFragmentOwner)
+}
+
 func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath string, m manifest, actual, want []byte, catalog *manifestCatalog) error {
 	assessment, refreshErr := assessRefresh(codex, manifestKey(manifestPath), manifestPath, m, actual, catalog)
 	fragmentsChanged := fragmentsChangedSinceBuild(codex, manifestPath, m, want)
@@ -6020,9 +6053,10 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 		entry.Refusal = pathDetail(m.out, refreshErr.Error())
 		return nil
 	}
+	var planErr error
 	if refreshErr == nil && !assessment.noChange {
-		_, planErr := planRefreshFragments(codex, manifestKey(manifestPath), assessment, catalog)
-		if errors.Is(planErr, errRefreshPermutation) || errors.Is(planErr, errFragmentOwner) {
+		_, planErr = planRefreshFragments(codex, manifestKey(manifestPath), assessment, catalog)
+		if wouldLoseBasis(planErr) {
 			entry.Refusal = pathDetail(m.out, planErr.Error())
 			return nil
 		}
@@ -6063,16 +6097,24 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 	if sharedFlag != "" {
 		entry.Command = "lex absorb" + sharedFlag + " --codex " + target
 		entry.SharedHint = sharedHint
+	} else if errors.Is(planErr, errImportOverRecord) && !m.header {
+		// Only refresh refuses here; absorb picks a free fragment number.
+		entry.Command = ""
+		entry.Refusal = pathDetail(m.out, planErr.Error())
 	}
 	return nil
 }
 
 func split(data []byte) [][]byte {
+	return splitMarkdown(data, false).units
+}
+
+func splitMarkdown(data []byte, omitSeparators bool) splitState {
+	state := splitState{listIndent: -1, omitSeparators: omitSeparators}
 	if len(data) == 0 {
-		return nil
+		return state
 	}
 	lines := bytes.SplitAfter(data, []byte("\n"))
-	state := splitState{listIndent: -1}
 	frontMatterLines := frontMatterLength(lines)
 	for i := range frontMatterLines {
 		state.current = append(state.current, lines[i])
@@ -6084,16 +6126,17 @@ func split(data []byte) [][]byte {
 		state.accept(line)
 	}
 	state.flush()
-	return state.units
+	return state
 }
 
 type splitState struct {
-	units       [][]byte
-	current     [][]byte
-	activeFence byte
-	fenceSize   int
-	fenceInList bool
-	listIndent  int
+	omitSeparators bool
+	units          [][]byte
+	current        [][]byte
+	activeFence    byte
+	fenceSize      int
+	fenceInList    bool
+	listIndent     int
 }
 
 func frontMatterLength(lines [][]byte) int {
@@ -6126,7 +6169,9 @@ func (s *splitState) accept(line []byte) {
 		return
 	}
 	if strings.TrimSpace(text) == "" {
-		s.acceptBlank(line)
+		if !s.omitSeparators {
+			s.acceptBlank(line)
+		}
 		return
 	}
 	if heading(text) {

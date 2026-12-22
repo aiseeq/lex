@@ -152,6 +152,8 @@ func TestFinalOwnerCheckRefusesRepeatedTextBasisSwap(t *testing.T) {
 		{"absorb", "space", " \n"},
 		{"refresh", "tab", "\t\n"},
 		{"absorb", "tab", "\t\n"},
+		{"refresh", "nbsp", "\u00a0\n"},
+		{"absorb", "nbsp", "\u00a0\n"},
 		{"refresh", "files", "\n"},
 		{"absorb", "files", ""},
 		{"refresh", "frag", "\n"},
@@ -186,21 +188,25 @@ func TestFinalOwnerCheckRefusesRepeatedTextBasisSwap(t *testing.T) {
 	}
 }
 
+func ownerRecord(basis, body string) string {
+	return "---\nid: note\nцель: \nоснование: " + basis + "\nснять_когда: \nзапись: true\n---\n" + body
+}
+
 func TestFinalOwnerCheckArchive(t *testing.T) {
-	record := func(basis, body string) string {
-		return "---\nid: note\nцель: \nоснование: " + basis + "\nснять_когда: \nзапись: true\n---\n" + body
-	}
 	for _, operation := range []string{"refresh", "absorb"} {
 		for _, tc := range []struct {
 			name, note    string
 			other, refuse bool
 		}{
-			{"only-record", record("ручка", "- Пиши.\n"), false, true},
-			{"empty", record("", "- Пиши.\n"), false, true},
-			{"quoted", record(`"книга"`, "- Пиши.\n"), false, true},
-			{"plus-record", record("книга", "- Пиши.\n"), true, false},
-			{"indented", record("ручка", "  - Пиши.\n"), false, false},
+			{"only-record", ownerRecord("ручка", "- Пиши.\n"), false, true},
+			{"empty", ownerRecord("", "- Пиши.\n"), false, true},
+			{"quoted", ownerRecord(`"книга"`, "- Пиши.\n"), false, true},
+			{"plus-record", ownerRecord("книга", "- Пиши.\n"), true, false},
+			{"indented", ownerRecord("ручка", "  - Пиши.\n"), false, false},
 			{"markdown", "notes\n", false, false},
+			{"front", "---\ntitle: Заметка\n---\n- Пиши.\n", false, false},
+			{"mask", "---\ntitle: Заметка\nоснование: книга\n---\n- Пиши.\n", true, true},
+			{"reordered-owner", "---\nid: note\nоснование: ручка\nцель: \nснять_когда: \nзапись: true\n---\n- Пиши.\n", false, true},
 			{"reordered", "---\nid: note\nоснование: ручка\nцель: \nснять_когда: \nзапись: true\n---\n- Архив.\n", false, false},
 		} {
 			t.Run(operation+"/"+tc.name, func(t *testing.T) {
@@ -218,6 +224,175 @@ func TestFinalOwnerCheckArchive(t *testing.T) {
 				checkOwnerOperation(t, operation, codex, out, "- Пиши.\n", tc.refuse)
 			})
 		}
+	}
+}
+
+func TestFinalOwnerCheckLinkedDirectory(t *testing.T) {
+	for _, operation := range []string{"refresh", "absorb"} {
+		for _, tc := range []struct {
+			name                  string
+			nested, second, cycle bool
+		}{
+			{"only-record", false, false, false},
+			{"nested-only-record", true, false, false},
+			{"two-records", false, true, false},
+			{"nested-two-records", true, true, false},
+			{"cycle", false, true, true},
+		} {
+			t.Run(operation+"/"+tc.name, func(t *testing.T) {
+				codex, out, _ := ownerFixture(t, "- Читай.\n", "книга")
+				root, frag := filepath.Dir(codex), filepath.Join(codex, "frag")
+				if tc.nested {
+					if err := os.Rename(frag, filepath.Join(root, "store")); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink("../store", frag); err != nil {
+						t.Fatal(err)
+					}
+				}
+				archive := filepath.Join(root, "archive")
+				if err := os.Mkdir(archive, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(archive, filepath.Join(frag, "archive")); err != nil {
+					t.Fatal(err)
+				}
+				if tc.cycle {
+					if err := os.Symlink(frag, filepath.Join(archive, "back")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				basis := "ручка"
+				if tc.second {
+					mustWrite(t, overridePath(codex, "note"), []byte(ownerRecord(basis, "- Пиши.\n")))
+					basis = "книга"
+				}
+				mustWrite(t, filepath.Join(archive, "note.md"), []byte(ownerRecord(basis, "- Пиши.\n")))
+				checkOwnerOperation(t, operation, codex, out, "- Пиши.\n", !tc.second)
+			})
+		}
+	}
+}
+
+func TestFinalOwnerCheckBodyLines(t *testing.T) {
+	for _, operation := range []string{"refresh", "absorb"} {
+		for _, tc := range []struct {
+			name, source, updated, archive string
+			mask                           bool
+		}{
+			{"fence", "~~~\nстарое\n~~~\n", "~~~\nа\nб\n~~~\n", "~~~\nа\n\nб\n~~~\n", false},
+			{"fence-mask", "~~~\nстарое\n~~~\n", "~~~\nа\nб\n~~~\n", "~~~\nа\n\nб\n~~~\n", true},
+			{"fence-tail", "~~~\nстарое\n", "~~~\nа\n", "~~~\nа\n\n", false},
+			{"cr-embedded", "- Читай.\n", "- Пи\rши.\n", "- Пи\r \t\rши.\n", false},
+		} {
+			t.Run(operation+"/"+tc.name, func(t *testing.T) {
+				codex, out, _ := ownerFixture(t, tc.source, "книга")
+				basis := "ручка"
+				if tc.mask {
+					mustWrite(t, overridePath(codex, "exact"), []byte(ownerRecord(basis, tc.updated)))
+					basis = "книга"
+				}
+				mustWrite(t, overridePath(codex, "note"), []byte(ownerRecord(basis, tc.archive)))
+				checkOwnerOperation(t, operation, codex, out, tc.updated, tc.mask)
+			})
+		}
+	}
+}
+
+// Entries that hold no fragments must not block refresh or absorb.
+func TestFinalOwnerCheckIgnoresForeignEntries(t *testing.T) {
+	for _, operation := range []string{"refresh", "absorb"} {
+		for _, tc := range []struct{ name, dir, link, target string }{
+			{"non-utf8-dir", "\xff", "", ""},
+			{"non-utf8-link", "", "\xfe", "."},
+			{"self-link", "", "loop", "loop"},
+			{"self-link-md", "", "loop.md", "loop.md"},
+			{"file-child", "", "child", "a.txt/child"},
+			{"file-child-md", "", "child.md", "a.txt/child"},
+		} {
+			t.Run(operation+"/"+tc.name, func(t *testing.T) {
+				codex, out, _ := ownerFixture(t, "- Читай.\n", "книга")
+				frag, dir := filepath.Join(codex, "frag"), filepath.Join(filepath.Dir(codex), "dir")
+				for _, path := range []string{dir, filepath.Join(frag, tc.dir)} {
+					if err := os.MkdirAll(path, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				mustWrite(t, filepath.Join(frag, tc.dir, "a.txt"), []byte("notes\n"))
+				mustWrite(t, filepath.Join(dir, "a.txt"), []byte("notes\n"))
+				if err := os.Symlink(dir, filepath.Join(frag, "linked")); err != nil {
+					t.Fatal(err)
+				}
+				if tc.link != "" {
+					if err := os.Symlink(tc.target, filepath.Join(dir, tc.link)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				checkOwnerOperation(t, operation, codex, out, "- Пиши.\n", false)
+			})
+		}
+	}
+}
+
+func TestRefreshLinkLoopRefusesBeforeRemovingFragments(t *testing.T) {
+	codex, out, _ := ownerFixture(t, "- Читай.\n", "книга")
+	if err := os.Symlink("loop", filepath.Join(codex, "frag", "loop")); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, []byte("- Пиши.\n"))
+	path := overridePath(codex, "rules.md/fragment-1")
+	before := mustRead(t, path)
+	err := ImportWithOptions(codex, out, ImportOptions{Home: filepath.Dir(codex), Refresh: true})
+	if err == nil || !strings.Contains(err.Error(), "inspect fragments") {
+		t.Fatalf("refresh = %v, want refusal on the link loop", err)
+	}
+	if after := mustRead(t, path); !bytes.Equal(before, after) {
+		t.Fatalf("fragment changed before the refusal: %q", after)
+	}
+}
+
+func TestStatusAdvisesAbsorbOverRecordWithHeader(t *testing.T) {
+	codex, out, m := ownerFixture(t, "- Читай.\n", "книга")
+	m.header = true
+	if err := writeManifest(manifestOf(t, codex, "rules.md"), m, m.links); err != nil {
+		t.Fatal(err)
+	}
+	if err := BuildWithOptions(codex, BuildOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, overridePath(codex, "rules.md/fragment-2"), []byte(ownerRecord("архив", "- Архив.\n")))
+	mustWrite(t, out, append(mustRead(t, out), "- Пиши.\n"...))
+	entries, err := StatusWithHome(codex, filepath.Dir(codex))
+	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Command, "lex absorb --codex ") || entries[0].Refusal != "" {
+		t.Fatalf("status = %+v, %v, want absorb advice", entries, err)
+	}
+	if err := Absorb(codex, out, AbsorbOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatusRefusesRefreshOverRecord(t *testing.T) {
+	codex, out, _ := ownerFixture(t, "- Читай.\n", "книга")
+	root := filepath.Dir(codex)
+	path := overridePath(codex, "rules.md/fragment-2")
+	record := []byte(ownerRecord("архив", "- Архив.\n"))
+	mustWrite(t, path, record)
+	mustWrite(t, out, []byte("- Читай.\n- Пиши.\n"))
+	before := fragSymlinkHashes(t, root)
+	entries, err := StatusWithHome(codex, root)
+	const reason = "imported fragment would overwrite a record"
+	if err != nil || len(entries) != 1 || entries[0].Command != "" || !strings.Contains(entries[0].Refusal, reason) {
+		t.Errorf("status = %+v, %v, want record refusal", entries, err)
+	}
+	err = ImportWithOptions(codex, out, ImportOptions{Home: root, Refresh: true})
+	if err == nil || !strings.Contains(err.Error(), reason) || !mapsEqual(before, fragSymlinkHashes(t, root)) {
+		t.Fatalf("refresh = %v, want record refusal without writes", err)
+	}
+	if err := Absorb(codex, out, AbsorbOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(record, mustRead(t, path)) {
+		t.Fatal("absorb overwrote the record")
 	}
 }
 
