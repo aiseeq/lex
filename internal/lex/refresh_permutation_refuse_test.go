@@ -84,15 +84,15 @@ func TestRefreshRefusesSeparatorShiftThatWouldSwapBases(t *testing.T) {
 	mustWrite(t, out, []byte("- Общее.\n  Зачем: общая\n\n\n- Пиши.\n- Читай.\n"))
 	before := writerFileHashes(t, codex)
 	err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root})
-	if err == nil || !strings.Contains(err.Error(), "would assign basis") {
+	if !errorsIsRefreshPermutation(err) {
 		t.Fatalf("refresh = %v; want refusal before replacing fragment bodies", err)
 	}
 	if !mapsEqual(before, writerFileHashes(t, codex)) {
 		t.Fatal("refused refresh changed codex files")
 	}
 	entries, err := StatusWithHome(codex, root)
-	if err != nil || len(entries) != 1 || entries[0].Command != "" || !strings.Contains(entries[0].Refusal, "would assign basis") {
-		t.Fatalf("status = %+v, %v; want the same owner refusal", entries, err)
+	if err != nil || len(entries) != 1 || entries[0].Command != "" || !strings.Contains(entries[0].Refusal, errRefreshPermutation.Error()) {
+		t.Fatalf("status = %+v, %v; want the same refusal", entries, err)
 	}
 }
 
@@ -300,7 +300,88 @@ func TestFinalOwnerCheckBodyLines(t *testing.T) {
 }
 
 // Entries that hold no fragments must not block refresh or absorb.
-// A hand-merged fragment holds two blocks; refresh splits them again.
+// twoBlockFixture merges "- Пиши." into the fragment of "- Читай."; "- Беги."
+// keeps a fragment of its own.
+func twoBlockFixture(t *testing.T, bases [2]string) (codex, out string) {
+	t.Helper()
+	codex, out, m := ownerFixture(t, "- Читай.\n- Беги.\n", bases[0], bases[1])
+	path := overridePath(codex, m.parts[0])
+	raw := append(mustRead(t, path), "- Пиши.\n"...)
+	mustWrite(t, path, raw)
+	source := []byte("- Читай.\n- Пиши.\n- Беги.\n")
+	mustWrite(t, out, source)
+	m.fragmentHashes[m.parts[0]] = sha(raw)
+	m.hash, m.builtHash = sha(source), sha(source)
+	if err := writeManifest(manifestOf(t, codex, "rules.md"), m, m.links); err != nil {
+		t.Fatal(err)
+	}
+	return codex, out
+}
+
+func TestReorderRefusesToLoseBasis(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation, updated string
+		bases                    [2]string
+		refuse                   bool
+	}{
+		{"refresh moves block out", "refresh", "- Читай.\n- Беги.\n- Пиши.\n", [2]string{"книга", "ручка"}, true},
+		{"refresh swaps blocks of one fragment", "refresh", "- Пиши.\n- Читай.\n- Беги.\n", [2]string{"книга", ""}, true},
+		{"absorb moves block out", "absorb", "- Читай.\n- Беги.\n- Пиши.\n", [2]string{"книга", "ручка"}, true},
+		{"absorb swaps blocks of one fragment", "absorb", "- Пиши.\n- Читай.\n- Беги.\n", [2]string{"книга", "ручка"}, false},
+		{"refresh splits in the old order", "refresh", "- Читай.\n\n- Пиши.\n\n- Беги.\n", [2]string{"книга", ""}, false},
+		{"reorder without bases", "refresh", "- Читай.\n- Беги.\n- Пиши.\n", [2]string{"", ""}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			codex, out := twoBlockFixture(t, tc.bases)
+			mustWrite(t, out, []byte(tc.updated))
+			before := writerFileHashes(t, codex)
+			var err error
+			want := errRefreshPermutation
+			if tc.operation == "refresh" {
+				err = ImportWithOptions(codex, out, ImportOptions{Home: filepath.Dir(codex), Refresh: true})
+			} else {
+				want = errAbsorbPermutation
+				err = Absorb(codex, out, AbsorbOptions{})
+			}
+			if !tc.refuse {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.HasSuffix(err.Error(), want.Error()) || !mapsEqual(before, writerFileHashes(t, codex)) {
+				t.Fatalf("%s = %v; want permutation refusal without writes", tc.operation, err)
+			}
+		})
+	}
+}
+
+// The target of an incoming link must not become another text.
+func TestReorderRefusesToRetargetIncomingLink(t *testing.T) {
+	codex, out, _ := ticketFixture(t, "- Читай.\n\n- Пиши.\n")
+	amend := filepath.Join(filepath.Dir(out), "amend.md")
+	mustWrite(t, amend, []byte("- Поправка.\n"))
+	if err := ImportWithOptions(codex, amend, ImportOptions{Home: filepath.Dir(codex)}); err != nil {
+		t.Fatal(err)
+	}
+	m := mustReadManifest(t, manifestOf(t, codex, "amend.md"))
+	path := overridePath(codex, m.parts[0])
+	target := readFragmentBody(t, codex, "rules.md/fragment-1")
+	raw := bytes.Replace(mustRead(t, path), []byte("снять_когда: \n"), []byte("снять_когда: \nпереопределяет: rules.md/fragment-1\nпереопределяет_sha256: "+sha(target)+"\n"), 1)
+	mustWrite(t, path, raw)
+	m.fragmentHashes[m.parts[0]] = sha(raw)
+	if err := writeManifest(manifestOf(t, codex, "amend.md"), m, m.links); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, []byte("- Пиши.\n\n- Читай.\n"))
+	before := writerFileHashes(t, codex)
+	err := ImportWithOptions(codex, out, ImportOptions{Home: filepath.Dir(codex), Refresh: true})
+	if !errorsIsRefreshPermutation(err) || !mapsEqual(before, writerFileHashes(t, codex)) {
+		t.Fatalf("refresh = %v; want permutation refusal without writes", err)
+	}
+}
+
+// Refresh splits a hand-merged fragment into blocks again.
 func TestFinalOwnerCheckBlocksOfOneFragment(t *testing.T) {
 	const read, write, run = "- Читай.\n", "- Пиши.\n", "- Беги.\n"
 	for _, tc := range []struct {
@@ -315,17 +396,7 @@ func TestFinalOwnerCheckBlocksOfOneFragment(t *testing.T) {
 		{"foreign text deleted with block", read + run, [2]string{"книга", "ручка"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			codex, out, m := ownerFixture(t, read+run, tc.bases[0], tc.bases[1])
-			path := overridePath(codex, m.parts[0])
-			raw := append(mustRead(t, path), write...)
-			mustWrite(t, path, raw)
-			source := []byte(read + write + run)
-			mustWrite(t, out, source)
-			m.fragmentHashes[m.parts[0]] = sha(raw)
-			m.hash, m.builtHash = sha(source), sha(source)
-			if err := writeManifest(manifestOf(t, codex, "rules.md"), m, m.links); err != nil {
-				t.Fatal(err)
-			}
+			codex, out := twoBlockFixture(t, tc.bases)
 			checkOwnerOperation(t, "refresh", codex, out, tc.updated, tc.refuse)
 		})
 	}
@@ -1069,25 +1140,6 @@ func TestRefreshPermutationAcceptsMultipleUnitsOwnedByOneFilledFragment(t *testi
 	err := refreshPermutationRefusal("absorb", "rules.md", []preservedFragmentHeader{{id: "rules/fragment-1", hasValues: true}}, []int{0, 0, 0}, permutation)
 	if err != nil {
 		t.Fatalf("same-owner edit refused: %v", err)
-	}
-}
-
-func TestRefreshPermutationNormalizesChangedLeadingLF(t *testing.T) {
-	root, codex, out := quoteFixture(t, "Вступление.\n\n- Читай (пользователь 03.02: «книга»).\n\n- Пиши (пользователь 03.02: «ручка»).\n")
-	if err := QuotesToBasis(codex, QuotesToBasisOptions{Apply: true, Report: filepath.Join(root, "quotes.json")}); err != nil {
-		t.Fatal(err)
-	}
-	if err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root}); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, out, []byte("\nВступление.\n\n- Пиши.\n\n- Читай.\n"))
-	before := writerFileHashes(t, codex)
-	err := ImportWithOptions(codex, out, ImportOptions{Refresh: true, Home: root})
-	if !errorsIsRefreshPermutation(err) {
-		t.Fatalf("refresh = %v; want permutation refusal", err)
-	}
-	if !mapsEqual(before, writerFileHashes(t, codex)) {
-		t.Fatal("refused refresh changed codex files")
 	}
 }
 

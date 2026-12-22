@@ -320,7 +320,8 @@ func refreshPermutationRefusal(operation, out string, headers []preservedFragmen
 	}
 	var moved []string
 	for newIndex, oldHeaderIndex := range finalMatched {
-		if oldHeaderIndex < 0 || oldHeaderIndex >= len(headers) || !headers[oldHeaderIndex].hasValues {
+		// An empty header still names the target of incoming links.
+		if oldHeaderIndex < 0 || oldHeaderIndex >= len(headers) || !headers[oldHeaderIndex].hasValues && !headers[oldHeaderIndex].hasIncoming {
 			continue
 		}
 		positions, ok := intendedPositions[oldHeaderIndex]
@@ -339,9 +340,30 @@ func refreshPermutationRefusal(operation, out string, headers []preservedFragmen
 		moved = append(moved, fmt.Sprintf("%s: %d → %d", headers[oldHeaderIndex].id, intendedIndex+1, newIndex+1))
 	}
 	if len(moved) == 0 {
+		moved = permutationLostBases(headers, finalMatched, permutation)
+	}
+	if len(moved) == 0 {
 		return nil
 	}
 	return refreshPermutationError(operation, out, moved)
+}
+
+// permutationLostBases names units that a reorder leaves without the basis of
+// their old fragment. Splitting a fragment in the old order stays allowed.
+func permutationLostBases(headers []preservedFragmentHeader, finalMatched []int, permutation *refreshIndexPermutation) []string {
+	if slices.IsSorted(permutation.newToOld) {
+		return nil
+	}
+	hasBasis := func(owner int) bool {
+		return owner >= 0 && owner < len(headers) && strings.Join(fragmentHeaderValues(headers[owner].header)["основание"], "") != ""
+	}
+	var lost []string
+	for newIndex, oldUnitIndex := range permutation.newToOld {
+		if owner := permutation.oldOwners[oldUnitIndex]; hasBasis(owner) && !hasBasis(finalMatched[newIndex]) {
+			lost = append(lost, fmt.Sprintf("%s: %d → %d", headers[owner].id, oldUnitIndex+1, newIndex+1))
+		}
+	}
+	return lost
 }
 
 func refreshAmbiguousPermutationRefusal(operation, out string, headers []preservedFragmentHeader, finalMatched []int, ambiguous []refreshAmbiguousOrder) error {
