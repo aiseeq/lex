@@ -36,6 +36,8 @@ type plannedOwnerFragment struct {
 
 // ownerTextKey drops whole separator lines anywhere in the body. Preserve
 // indentation, trailing spaces and line endings on lines that carry text.
+// Separators belong to the document, not to a unit: adding or removing one must
+// not hide an otherwise exact permutation.
 func ownerTextKey(body []byte) string {
 	state := splitMarkdown(body, true)
 	key := bytes.TrimLeft(bytes.Join(state.units, nil), "\r\n")
@@ -152,7 +154,7 @@ func buildRefreshIndexPermutation(oldPlain []byte, newUnits [][]byte, spans []pu
 	}
 	positions := make(map[string][]int, len(oldUnits))
 	for i, unit := range oldUnits {
-		key := refreshPermutationUnitKey(unit)
+		key := ownerTextKey(unit)
 		positions[key] = append(positions[key], i)
 	}
 	for _, indexes := range positions {
@@ -166,7 +168,7 @@ func buildRefreshIndexPermutation(oldPlain []byte, newUnits [][]byte, spans []pu
 	newToOld := make([]int, len(newUnits))
 	used := make([]bool, len(oldUnits))
 	for i, unit := range newUnits {
-		indexes := positions[refreshPermutationUnitKey(unit)]
+		indexes := positions[ownerTextKey(unit)]
 		found := -1
 		for _, oldIndex := range indexes {
 			if !used[oldIndex] {
@@ -200,7 +202,7 @@ func refreshAmbiguousOrders(oldUnits, newUnits [][]byte, owners []int) []refresh
 		if path == "" {
 			continue
 		}
-		body := refreshPermutationUnitKey(unit)
+		body := ownerTextKey(unit)
 		leaf := path[strings.LastIndex(path, "\x00")+1:]
 		group := leaf + "\x01" + body
 		if ownerByBodyPath[group] == nil {
@@ -222,7 +224,7 @@ func refreshAmbiguousOrders(oldUnits, newUnits [][]byte, owners []int) []refresh
 		pathPositions := make(map[string]int, len(pathOwners))
 		for i, unit := range newUnits {
 			path := newPaths[i]
-			if path == "" || path[strings.LastIndex(path, "\x00")+1:] != group[:strings.Index(group, "\x01")] || refreshPermutationUnitKey(unit) != body {
+			if path == "" || path[strings.LastIndex(path, "\x00")+1:] != group[:strings.Index(group, "\x01")] || ownerTextKey(unit) != body {
 				continue
 			}
 			oldPath := refreshOldHeadingPath(path, pathOwners)
@@ -293,13 +295,6 @@ func refreshUnitHeadingPaths(units [][]byte) []string {
 	return paths
 }
 
-// Leading blank lines belong to the document boundary, not to a unit's
-// identity. Ignore them on both sides so adding or removing one does not hide
-// an otherwise exact permutation.
-func refreshPermutationUnitKey(unit []byte) string {
-	return string(bytes.TrimRight(bytes.TrimLeft(unit, "\r\n"), "\r\n"))
-}
-
 func refreshPermutationRefusal(operation, out string, headers []preservedFragmentHeader, finalMatched []int, permutation *refreshIndexPermutation) error {
 	if permutation == nil {
 		return nil
@@ -320,8 +315,7 @@ func refreshPermutationRefusal(operation, out string, headers []preservedFragmen
 	}
 	var moved []string
 	for newIndex, oldHeaderIndex := range finalMatched {
-		// An empty header still names the target of incoming links.
-		if oldHeaderIndex < 0 || oldHeaderIndex >= len(headers) || !headers[oldHeaderIndex].hasValues && !headers[oldHeaderIndex].hasIncoming {
+		if oldHeaderIndex < 0 || oldHeaderIndex >= len(headers) || !headers[oldHeaderIndex].hasValues {
 			continue
 		}
 		positions, ok := intendedPositions[oldHeaderIndex]
@@ -349,7 +343,8 @@ func refreshPermutationRefusal(operation, out string, headers []preservedFragmen
 }
 
 // permutationLostBases names units that a reorder leaves without the basis of
-// their old fragment. Splitting a fragment in the old order stays allowed.
+// their old fragment or takes from the target of an incoming link. Splitting a
+// fragment in the old order stays allowed.
 func permutationLostBases(headers []preservedFragmentHeader, finalMatched []int, permutation *refreshIndexPermutation) []string {
 	if slices.IsSorted(permutation.newToOld) {
 		return nil
@@ -359,7 +354,9 @@ func permutationLostBases(headers []preservedFragmentHeader, finalMatched []int,
 	}
 	var lost []string
 	for newIndex, oldUnitIndex := range permutation.newToOld {
-		if owner := permutation.oldOwners[oldUnitIndex]; hasBasis(owner) && !hasBasis(finalMatched[newIndex]) {
+		owner := permutation.oldOwners[oldUnitIndex]
+		unlinked := owner >= 0 && owner < len(headers) && headers[owner].hasIncoming && finalMatched[newIndex] != owner
+		if unlinked || hasBasis(owner) && !hasBasis(finalMatched[newIndex]) {
 			lost = append(lost, fmt.Sprintf("%s: %d → %d", headers[owner].id, oldUnitIndex+1, newIndex+1))
 		}
 	}
@@ -449,10 +446,6 @@ func (plan absorbPlan) checkPermutation(codex string, m manifest) error {
 		spans = append(spans, purposeSpan{start: start, end: len(absorbLines(plain)), id: id})
 	}
 	units := split(plain)
-	permutation := buildRefreshIndexPermutation(old.plain, units, old.plainSpans)
-	if permutation == nil {
-		return nil
-	}
 	matched := make([]int, len(units))
 	line := 0
 	for i, unit := range units {
@@ -465,10 +458,8 @@ func (plan absorbPlan) checkPermutation(codex string, m manifest) error {
 		}
 		line += len(absorbLines(unit))
 	}
-	if err := refreshPermutationRefusal("absorb", m.out, headers, matched, permutation); err != nil {
-		return err
-	}
-	return nil
+	permutation := buildRefreshIndexPermutation(old.plain, units, old.plainSpans)
+	return refreshPermutationRefusal("absorb", m.out, headers, matched, permutation)
 }
 
 func (plan absorbPlan) mayDiscardDeletedPurpose(codex string, parts []string, oldHeader, newHeader []byte) (bool, error) {

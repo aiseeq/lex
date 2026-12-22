@@ -1085,7 +1085,7 @@ func readFragmentHeaders(codex string, parts []string) ([]preservedFragmentHeade
 	} else if err != nil {
 		return nil, fmt.Errorf("%s: scan incoming fragment links: %w", fragRoot, err)
 	}
-	err := filepath.WalkDir(fragRoot, func(path string, entry os.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(followRoot(fragRoot), func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -2759,14 +2759,7 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 	if err != nil {
 		return err
 	}
-	if err := plan.checkPermutation(codex, m); err != nil {
-		return err
-	}
-	planned, err := plan.ownerFragments(codex)
-	if err != nil {
-		return err
-	}
-	if err := refuseChangedFragmentOwners(codex, "absorb", m.parts, planned, catalog); err != nil {
+	if err := plan.checkReorder(codex, m, catalog); err != nil {
 		return err
 	}
 	if err := verifyAbsorbPlan(codex, plan, actual, options.DraftDir, manifestKey(selected), m.out, fileBytes); err != nil {
@@ -2800,6 +2793,18 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 		}
 	}
 	return writeAbsorbPlan(selected, plan, catalog)
+}
+
+// checkReorder refuses a plan that would leave a unit under another basis or link.
+func (plan absorbPlan) checkReorder(codex string, m manifest, catalog *manifestCatalog) error {
+	if err := plan.checkPermutation(codex, m); err != nil {
+		return err
+	}
+	planned, err := plan.ownerFragments(codex)
+	if err != nil {
+		return err
+	}
+	return refuseChangedFragmentOwners(codex, "absorb", m.parts, planned, catalog)
 }
 
 func (plan absorbPlan) ownerFragments(codex string) ([]plannedOwnerFragment, error) {
@@ -4117,10 +4122,32 @@ func codexSharedForceHint(codex string, m manifest, built, actual []byte, catalo
 }
 
 func codexSharedForceHintDetailed(codex string, m manifest, built, actual []byte, catalog *manifestCatalog) (string, string, error) {
+	flag, hint, _, err := planSharedForceHint(codex, m, built, actual, catalog)
+	return flag, hint, err
+}
+
+// absorbKeepsReorder reports whether absorb accepts a reorder that refresh
+// refuses, with the flags it needs.
+func absorbKeepsReorder(codex string, m manifest, built, actual []byte, catalog *manifestCatalog) (flag, hint string, ok bool) {
+	flag, hint, plan, err := planSharedForceHint(codex, m, built, actual, catalog)
+	if err != nil {
+		return "", "", false
+	}
+	if plan == nil { // whole fragments move with their headers
+		return flag, hint, true
+	}
+	if _, err := plan.checkHeaderLoss(codex, m.parts, false); err != nil {
+		return "", "", false
+	}
+	return flag, hint, plan.checkReorder(codex, m, catalog) == nil
+}
+
+// planSharedForceHint returns a nil plan when absorb only moves whole private fragments.
+func planSharedForceHint(codex string, m manifest, built, actual []byte, catalog *manifestCatalog) (string, string, *absorbPlan, error) {
 	selected, parts := m.out, m.parts
 	manifestPath, manifest, err := catalog.findOutputManifest(selected)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	if manifest.header {
 		built = withoutGeneratedHeader(built, manifestPath)
@@ -4128,55 +4155,62 @@ func codexSharedForceHintDetailed(codex string, m manifest, built, actual []byte
 	}
 	layout, err := readPlainPartLayout(codex, manifest)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	var purpose *purposeLayout
 	if enabled, err := diskPurposeSetting(codex); err != nil {
-		return "", "", err
+		return "", "", nil, err
 	} else if enabled {
 		layout, err = readPurposeLayout(codex, manifest)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		purpose = &layout
 		built = layout.rendered
 	}
 	if turnedWhollyCRLF(built, actual) {
 		if uniformLineEnding(absorbLines(built)) == lineEndingMixed {
-			return "", "", &purposeAdviceRefusal{err: wholeFileCRLFRefusal(selected, codex, "lex absorb", built)}
+			return "", "", nil, &purposeAdviceRefusal{err: wholeFileCRLFRefusal(selected, codex, "lex absorb", built)}
 		}
 		actual = bytes.ReplaceAll(actual, []byte("\r\n"), []byte("\n"))
 	}
 	_, moveOwners, _, isMove, err := planPurePartMove(codex, manifest, layout, actual)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	if isMove {
 		affected, err := firstSharedOtherOutputs(parts, moveOwners, selected, catalog)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		if len(affected) == 0 {
-			return "", "", nil
+			return "", "", nil, nil
 		}
 	}
-	_, owners, _, _, err := planEditedFragment(codex, selected, manifest, built, actual, actual, AbsorbOptions{Shared: true}, purpose, catalog)
+	bounds, owners, edits, additions, err := planEditedFragment(codex, selected, manifest, built, actual, actual, AbsorbOptions{Shared: true}, purpose, catalog)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
+	}
+	plan, err := planAbsorbManifest(codex, manifestPath, manifest, bounds, edits, additions, absorbLines(actual), actual, catalog)
+	if err != nil {
+		return "", "", nil, err
 	}
 	others, err := firstSharedOtherOutputs(parts, owners, selected, catalog)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	if len(others) == 0 {
-		return "", "", nil
+		return "", "", &plan, nil
 	}
 	if purpose != nil {
 		if _, err := purpose.strip(actual, selected); err != nil {
-			return "", "", &purposeAdviceRefusal{err: err}
+			return "", "", nil, &purposeAdviceRefusal{err: err}
 		}
 	}
-	return " --shared", "; --shared lets this file replace the fragments shared with " + strings.Join(others, ", ") + ": their edits there that are not in this file are lost", nil
+	if err := plan.checkReorder(codex, manifest, catalog); err != nil {
+		return "", "", nil, &purposeAdviceRefusal{err: err}
+	}
+	return " --shared", "; --shared lets this file replace the fragments shared with " + strings.Join(others, ", ") + ": their edits there that are not in this file are lost", &plan, nil
 }
 
 func sharedOutputEdits(codex string, m manifest, actual []byte, sharedParts map[string]bool) (bool, bool, error) {
@@ -6060,6 +6094,13 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 	if refreshErr == nil && !assessment.noChange {
 		_, planErr = planRefreshFragments(codex, manifestKey(manifestPath), m.parts, assessment, catalog)
 		if wouldLoseBasis(planErr) {
+			if errors.Is(planErr, errRefreshPermutation) && !fragmentsChanged {
+				if sharedFlag, sharedHint, ok := absorbKeepsReorder(codex, m, want, actual, catalog); ok {
+					entry.Command = "lex absorb" + sharedFlag + " --codex " + target
+					entry.SharedHint = sharedHint
+					return nil
+				}
+			}
 			entry.Refusal = pathDetail(m.out, planErr.Error())
 			return nil
 		}

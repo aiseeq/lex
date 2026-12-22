@@ -115,7 +115,7 @@ func mustReadBytes(t *testing.T, path string) []byte {
 	return data
 }
 
-func TestRefreshPartialWriteStatusKeepsPermutationRefusal(t *testing.T) {
+func TestRefreshPartialWriteStatusAvoidsRefusedRefresh(t *testing.T) {
 	root, codex, out := quoteFixture(t, "- Читай (пользователь 03.02: «книга»).\n\n- Пиши (пользователь 03.02: «ручка»).\n")
 	if err := QuotesToBasis(codex, QuotesToBasisOptions{Apply: true, Report: filepath.Join(root, "quotes.json")}); err != nil {
 		t.Fatal(err)
@@ -129,7 +129,7 @@ func TestRefreshPartialWriteStatusKeepsPermutationRefusal(t *testing.T) {
 	}
 	mustWrite(t, out, []byte("- Пиши.\n\n- Читай.\n"))
 	entries, err := StatusWithHome(codex, root)
-	if err != nil || len(entries) != 1 || !strings.Contains(entries[0].Refusal, "refresh refused: full permutation") {
-		t.Fatalf("status = %+v, %v; want full permutation refusal", entries, err)
+	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Command, "lex absorb --codex ") {
+		t.Fatalf("status = %+v, %v; want absorb, which keeps this reorder, not refresh", entries, err)
 	}
 }

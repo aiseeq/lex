@@ -327,6 +327,7 @@ func TestReorderRefusesToLoseBasis(t *testing.T) {
 		{"refresh moves block out", "refresh", "- Читай.\n- Беги.\n- Пиши.\n", [2]string{"книга", "ручка"}, true},
 		{"refresh swaps blocks of one fragment", "refresh", "- Пиши.\n- Читай.\n- Беги.\n", [2]string{"книга", ""}, true},
 		{"absorb moves block out", "absorb", "- Читай.\n- Беги.\n- Пиши.\n", [2]string{"книга", "ручка"}, true},
+		{"absorb moves block out past a line of spaces", "absorb", "- Читай.\n- Беги.\n \n- Пиши.\n", [2]string{"книга", "ручка"}, true},
 		{"absorb swaps blocks of one fragment", "absorb", "- Пиши.\n- Читай.\n- Беги.\n", [2]string{"книга", "ручка"}, false},
 		{"refresh splits in the old order", "refresh", "- Читай.\n\n- Пиши.\n\n- Беги.\n", [2]string{"книга", ""}, false},
 		{"reorder without bases", "refresh", "- Читай.\n- Беги.\n- Пиши.\n", [2]string{"", ""}, false},
@@ -356,28 +357,106 @@ func TestReorderRefusesToLoseBasis(t *testing.T) {
 	}
 }
 
-// The target of an incoming link must not become another text.
-func TestReorderRefusesToRetargetIncomingLink(t *testing.T) {
-	codex, out, _ := ticketFixture(t, "- Читай.\n\n- Пиши.\n")
-	amend := filepath.Join(filepath.Dir(out), "amend.md")
-	mustWrite(t, amend, []byte("- Поправка.\n"))
-	if err := ImportWithOptions(codex, amend, ImportOptions{Home: filepath.Dir(codex)}); err != nil {
-		t.Fatal(err)
+// The target of an incoming link must keep all of its text.
+func TestReorderKeepsIncomingLinkTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation, updated string
+		twoBlocks, symlink       bool
+		refuse                   bool
+	}{
+		{"refresh swaps fragments", "refresh", "- Пиши.\n\n- Читай.\n", false, false, true},
+		{"refresh behind a linked frag", "refresh", "- Пиши.\n\n- Читай.\n", false, true, true},
+		{"absorb moves whole fragments", "absorb", "- Пиши.\n\n- Читай.\n", false, false, false},
+		{"refresh takes a block from the target", "refresh", "- Читай.\n- Беги.\n- Пиши.\n", true, false, true},
+		{"absorb takes a block from the target", "absorb", "- Читай.\n- Беги.\n- Пиши.\n", true, false, true},
+		{"absorb swaps blocks inside the target", "absorb", "- Пиши.\n- Читай.\n- Беги.\n", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var codex, out string
+			if tc.twoBlocks {
+				codex, out = twoBlockFixture(t, [2]string{"", ""})
+			} else {
+				codex, out, _ = ownerFixture(t, "- Читай.\n\n- Пиши.\n", "", "")
+			}
+			target := mustReadManifest(t, manifestOf(t, codex, "rules.md")).parts[0]
+			amend := filepath.Join(filepath.Dir(out), "amend.md")
+			mustWrite(t, amend, []byte("- Поправка.\n"))
+			if err := ImportWithOptions(codex, amend, ImportOptions{Home: filepath.Dir(codex)}); err != nil {
+				t.Fatal(err)
+			}
+			m := mustReadManifest(t, manifestOf(t, codex, "amend.md"))
+			path := overridePath(codex, m.parts[0])
+			link := "снять_когда: \nпереопределяет: " + target + "\nпереопределяет_sha256: " + sha(readFragmentBody(t, codex, target)) + "\n"
+			raw := bytes.Replace(mustRead(t, path), []byte("снять_когда: \n"), []byte(link), 1)
+			mustWrite(t, path, raw)
+			m.fragmentHashes[m.parts[0]] = sha(raw)
+			if err := writeManifest(manifestOf(t, codex, "amend.md"), m, m.links); err != nil {
+				t.Fatal(err)
+			}
+			if tc.symlink {
+				frag, store := filepath.Join(codex, "frag"), filepath.Join(filepath.Dir(codex), "store")
+				if err := os.Rename(frag, store); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(store, frag); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustWrite(t, out, []byte(tc.updated))
+			before := purposeRead(t, overridePath(codex, target))
+			var err error
+			want := errRefreshPermutation
+			if tc.operation == "refresh" {
+				err = ImportWithOptions(codex, out, ImportOptions{Home: filepath.Dir(codex), Refresh: true})
+			} else {
+				want = errAbsorbPermutation
+				err = Absorb(codex, out, AbsorbOptions{})
+			}
+			if !tc.refuse {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.HasSuffix(err.Error(), want.Error()) || purposeRead(t, overridePath(codex, target)) != before {
+				t.Fatalf("%s = %v; want permutation refusal without writes", tc.operation, err)
+			}
+		})
 	}
-	m := mustReadManifest(t, manifestOf(t, codex, "amend.md"))
-	path := overridePath(codex, m.parts[0])
-	target := readFragmentBody(t, codex, "rules.md/fragment-1")
-	raw := bytes.Replace(mustRead(t, path), []byte("снять_когда: \n"), []byte("снять_когда: \nпереопределяет: rules.md/fragment-1\nпереопределяет_sha256: "+sha(target)+"\n"), 1)
-	mustWrite(t, path, raw)
-	m.fragmentHashes[m.parts[0]] = sha(raw)
-	if err := writeManifest(manifestOf(t, codex, "amend.md"), m, m.links); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, out, []byte("- Пиши.\n\n- Читай.\n"))
-	before := writerFileHashes(t, codex)
-	err := ImportWithOptions(codex, out, ImportOptions{Home: filepath.Dir(codex), Refresh: true})
-	if !errorsIsRefreshPermutation(err) || !mapsEqual(before, writerFileHashes(t, codex)) {
-		t.Fatalf("refresh = %v; want permutation refusal without writes", err)
+}
+
+// Status must not advise a command that refuses the reorder, nor hide one that works.
+func TestStatusAdviceForReorder(t *testing.T) {
+	for _, tc := range []struct {
+		name, updated, command string
+		shared                 bool
+	}{
+		{"absorb keeps a swap inside a fragment", "- Пиши.\n- Читай.\n- Беги.\n", "lex absorb --codex ", false},
+		{"nothing keeps a block moved out", "- Читай.\n- Беги.\n- Пиши.\n", "", false},
+		{"nothing keeps a block moved out of a shared fragment", "- Читай.\n- Беги.\n- Пиши.\n", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			codex, out := twoBlockFixture(t, [2]string{"книга", "ручка"})
+			if tc.shared {
+				m := mustReadManifest(t, manifestOf(t, codex, "rules.md"))
+				other := filepath.Join(filepath.Dir(out), "other.md")
+				mustWrite(t, other, mustRead(t, out))
+				m.out = other
+				if err := writeManifest(filepath.Join(codex, "manifest", "other.md.yaml"), m, m.links); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustWrite(t, out, []byte(tc.updated))
+			entries, err := StatusWithHome(codex, filepath.Dir(codex))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("status = %+v, %v; want one entry", entries, err)
+			}
+			got := entries[0]
+			if tc.command == "" && (got.Command != "" || !strings.Contains(got.Refusal, "refused: full permutation")) ||
+				tc.command != "" && (!strings.HasPrefix(got.Command, tc.command) || got.Refusal != "") {
+				t.Fatalf("status = %+v; want command %q", got, tc.command)
+			}
+		})
 	}
 }
 
