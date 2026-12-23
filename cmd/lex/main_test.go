@@ -273,8 +273,8 @@ func TestStatusAbsorbCommandWorksForHeaderlessFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err := captureRun(t, "status", "--codex", codex)
-	if !strings.Contains(status, "absorb") {
-		t.Fatalf("status = %q; want an absorb command for %q", status, output)
+	if err == nil || !strings.Contains(status, "absorb") {
+		t.Fatalf("status = %q, %v; want an error and an absorb command for %q", status, err, output)
 	}
 	if err := run([]string{"absorb", "--codex", codex, output}); err != nil {
 		t.Fatalf("run suggested absorb: %v", err)

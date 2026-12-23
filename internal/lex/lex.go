@@ -3651,6 +3651,20 @@ func splitEditAdvice(err error) error {
 	return fmt.Errorf("%s: %s%s; restore the file and absorb the changes one fragment at a time", draftErr.output, draftErr.reason, draftErr.advice)
 }
 
+// readPrintedLayout returns the layout of the output; purpose is nil when its goals are not printed.
+func readPrintedLayout(codex string, m manifest) (layout purposeLayout, purpose *purposeLayout, err error) {
+	enabled, err := diskPurposeSetting(codex)
+	if err != nil {
+		return purposeLayout{}, nil, err
+	}
+	if !enabled || m.purposeOff {
+		layout, err = readPlainPartLayout(codex, m)
+		return layout, nil, err
+	}
+	layout, err = readPurposeLayout(codex, m)
+	return layout, &layout, err
+}
+
 // planSharedForceHint returns a nil plan when absorb only moves whole private fragments.
 func planSharedForceHint(codex string, m manifest, built, actual []byte, catalog *manifestCatalog) (string, string, *absorbPlan, error) {
 	selected, parts := m.out, m.parts
@@ -3662,19 +3676,11 @@ func planSharedForceHint(codex string, m manifest, built, actual []byte, catalog
 		built = withoutGeneratedHeader(built, manifestPath)
 		actual = withoutGeneratedHeader(actual, manifestPath)
 	}
-	layout, err := readPlainPartLayout(codex, manifest)
+	layout, purpose, err := readPrintedLayout(codex, manifest)
 	if err != nil {
 		return "", "", nil, err
 	}
-	var purpose *purposeLayout
-	if enabled, err := diskPurposeSetting(codex); err != nil {
-		return "", "", nil, err
-	} else if enabled && !manifest.purposeOff {
-		layout, err = readPurposeLayout(codex, manifest)
-		if err != nil {
-			return "", "", nil, err
-		}
-		purpose = &layout
+	if purpose != nil {
 		built = layout.rendered
 	}
 	if turnedWhollyCRLF(built, actual) {

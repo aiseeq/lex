@@ -125,7 +125,7 @@ func TestStatusAdviceMatchesAbsorb(t *testing.T) {
 		print, manifestOff bool
 	}{{name: "not printed"}, {name: "printed", print: true}, {name: "off for the file", print: true, manifestOff: true}} {
 		t.Run(mode.name, func(t *testing.T) {
-			random := rand.New(rand.NewSource(1)) //nolint:gosec // a repeatable sequence of edits
+			random := rand.New(rand.NewSource(1)) // a repeatable sequence of edits
 			advised, refused := 0, 0
 			for i := range 300 {
 				source := sources[i%len(sources)]
