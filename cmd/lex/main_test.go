@@ -1543,3 +1543,10 @@ func writeAliasTree(t *testing.T, root string) map[string][]byte {
 	}
 	return files
 }
+
+func TestStatusLineRefusalKeepsBuildCommand(t *testing.T) {
+	entry := lex.StatusEntry{Manifest: "m.yaml", Output: "out.md", Refusal: "boundary conflict", KeepFragments: "lex build --force --codex cx out.md"}
+	if got := statusLine(&entry); !strings.Contains(got, "boundary conflict") || !strings.Contains(got, "run lex build --force --codex cx out.md") {
+		t.Fatalf("status line = %q; want the reason and the lex build --force command", got)
+	}
+}

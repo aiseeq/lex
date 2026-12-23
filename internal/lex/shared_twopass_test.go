@@ -250,7 +250,7 @@ func TestSharedDropStatusAndCheckKeepNeighborEntries(t *testing.T) {
 	}
 }
 
-func TestSharedDropForceRefusalKeepsBothChoices(t *testing.T) {
+func TestSharedDropForceRefusalNamesReason(t *testing.T) {
 	root, codex, outputs, ids := sharedDropFixture(t, []string{"shared para"})
 	fragmentPath := filepath.Join(codex, "frag", filepath.FromSlash(ids[0])+".md")
 	raw, err := os.ReadFile(fragmentPath)
@@ -263,13 +263,18 @@ func TestSharedDropForceRefusalKeepsBothChoices(t *testing.T) {
 	}
 	mustWrite(t, fragmentPath, replaceFragmentBody(raw, body, bytes.Replace(body, []byte("shared para"), []byte("fragment changed"), 1)))
 	mustWrite(t, outputs["a.md"], []byte("x\n"))
-	err = Absorb(codex, outputs["a.md"], AbsorbOptions{})
-	if err == nil || !strings.Contains(err.Error(), "lex absorb --force --codex") || !strings.Contains(err.Error(), "lex build --force --codex") {
-		t.Fatalf("force refusal = %v; want both recovery choices", err)
+	force := Absorb(codex, outputs["a.md"], AbsorbOptions{Force: true})
+	if force == nil || !strings.Contains(force.Error(), "boundary conflict") {
+		t.Fatalf("absorb --force = %v; want the boundary conflict refusal", force)
 	}
-	_, checkErr := CheckWithWarnings(codex, CheckOptions{})
-	if checkErr == nil || !strings.Contains(checkErr.Error(), "lex absorb --force --codex") || !strings.Contains(checkErr.Error(), "lex build --force --codex") {
-		t.Fatalf("check force refusal = %v; want both recovery choices", checkErr)
+	namesTheWayOut := func(text string) bool {
+		return !strings.Contains(text, "lex absorb --force --codex") && strings.Contains(text, "boundary conflict") && strings.Contains(text, "lex build --force --codex")
+	}
+	if err = Absorb(codex, outputs["a.md"], AbsorbOptions{}); err == nil || !namesTheWayOut(err.Error()) {
+		t.Fatalf("absorb refusal = %v; want the reason and lex build --force", err)
+	}
+	if _, err = CheckWithWarnings(codex, CheckOptions{}); err == nil || !namesTheWayOut(err.Error()) {
+		t.Fatalf("check = %v; want the reason and lex build --force", err)
 	}
 	entries, err := StatusWithHome(codex, root)
 	if err != nil {
@@ -279,8 +284,8 @@ func TestSharedDropForceRefusalKeepsBothChoices(t *testing.T) {
 		if entry.Output != outputs["a.md"] {
 			continue
 		}
-		if !strings.Contains(entry.Command, "lex absorb --force --codex") || !strings.Contains(entry.KeepFragments, "lex build --force --codex") {
-			t.Fatalf("status lost force choices: %#v", entry)
+		if entry.Command != "" || !namesTheWayOut(entry.Refusal+entry.KeepFragments) {
+			t.Fatalf("status = %#v; want the reason and lex build --force", entry)
 		}
 		return
 	}

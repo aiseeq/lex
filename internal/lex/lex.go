@@ -3567,15 +3567,15 @@ func (catalog *manifestCatalog) manifestsUsing(part string) ([]string, error) {
 // forceRefusal says why absorb refuses a file whose fragments changed since the build, with the commands that keep either side.
 func forceRefusal(codex, target, selected string, built, actual []byte, m manifest, catalog *manifestCatalog) error {
 	codexArg, fileArg := ShellQuoteArg(codex), ShellQuoteArg(target)
-	sharedFlag, sharedHint, hintErr := codexSharedForceHint(codex, m, built, actual, catalog)
-	if hintErr != nil {
-		return hintErr
-	}
+	sharedFlag, sharedHint, refusal := absorbAdvice(codex, m, built, actual, true, catalog)
 	fileChanged := statusFileChanged(actual, selected, m)
 	if fileChanged {
 		conflict := "file and fragments both changed since the last build"
 		if m.builtHash == "" {
 			conflict = "the file differs from its recorded source and the fragments differ from the manifest"
+		}
+		if refusal != nil {
+			return fmt.Errorf("%s: %s; %s", target, conflict, keepFragmentsAdvice(m.out, codexArg, fileArg, refusal))
 		}
 		return fmt.Errorf("%s: %s; run `lex absorb --force%s --codex %s %s` to keep the file and lose fragment text edits not in it, or `lex build --force --codex %s %s` to keep the fragments and lose file edits%s", target, conflict, sharedFlag, codexArg, fileArg, codexArg, fileArg, sharedHint)
 	}
@@ -3583,7 +3583,15 @@ func forceRefusal(codex, target, selected string, built, actual []byte, m manife
 	if m.builtHash == "" {
 		conflict = "the fragments differ from the manifest"
 	}
+	if refusal != nil {
+		return fmt.Errorf("%s: %s; run `lex build --codex %s %s` to carry fragment edits into the file", target, conflict, codexArg, fileArg)
+	}
 	return fmt.Errorf("%s: %s; run `lex build --codex %s %s` to carry fragment edits into the file, or `lex absorb --force%s --codex %s %s` to discard them%s", target, conflict, codexArg, fileArg, sharedFlag, codexArg, fileArg, sharedHint)
+}
+
+// keepFragmentsAdvice names why absorb --force cannot keep the file and the command that keeps the fragments.
+func keepFragmentsAdvice(out, codexArg, fileArg string, refusal error) string {
+	return fmt.Sprintf("absorb --force cannot keep the file: %s; or run `lex build --force --codex %s %s` to keep the fragments and lose file edits", pathDetail(out, refusal.Error()), codexArg, fileArg)
 }
 
 func sharedHintPlanRefusal(err error) bool {
@@ -3613,11 +3621,18 @@ func codexSharedForceHintDetailed(codex string, m manifest, built, actual []byte
 	return flag, hint, err
 }
 
-// planReorderAbsorb returns the flags absorb needs to keep the edit, or the refusal absorb would give.
-func planReorderAbsorb(codex string, m manifest, built, actual []byte, catalog *manifestCatalog) (flag, hint string, err error) {
+// absorbAdvice returns the flags absorb needs to keep the edit, or the refusal absorb would give.
+// With force it answers for absorb --force.
+func absorbAdvice(codex string, m manifest, built, actual []byte, force bool, catalog *manifestCatalog) (flag, hint string, err error) {
 	manifestPath, _, err := catalog.findOutputManifest(m.out)
 	if err != nil {
 		return "", "", err
+	}
+	if m.header {
+		built, actual = withoutGeneratedHeader(built, manifestPath), withoutGeneratedHeader(actual, manifestPath)
+	}
+	if turnedWhollyCRLF(built, actual) {
+		return "", "", wholeFileCRLFRefusal(m.out, codex, "lex absorb", built)
 	}
 	flag, hint, plan, err := planSharedForceHint(codex, m, built, actual, catalog)
 	if err != nil {
@@ -3629,7 +3644,7 @@ func planReorderAbsorb(codex string, m manifest, built, actual []byte, catalog *
 	if plan.purposeRefusal != nil {
 		return "", "", plan.purposeRefusal
 	}
-	lost, err := plan.checkHeaderLoss(codex, m.parts, false)
+	lost, err := plan.checkHeaderLoss(codex, m.parts, force)
 	if err != nil {
 		return "", "", err
 	}
@@ -3640,6 +3655,30 @@ func planReorderAbsorb(codex string, m manifest, built, actual []byte, catalog *
 		return "", "", splitEditAdvice(err)
 	}
 	return flag, hint, plan.checkWritable(codex, manifestPath, len(lost) > 0)
+}
+
+// checkedAbsorbAdvice is absorbAdvice for check, which may read the index or a worktree copy. Absorb reads the
+// disk, so its refusal is known only when the disk holds the same text; otherwise only the flags are returned.
+func checkedAbsorbAdvice(codex string, m manifest, want, actual []byte, force bool, catalog *manifestCatalog) (flag, hint string, err error) {
+	manifestPath, onDisk, err := catalog.findOutputManifest(m.out)
+	if err != nil {
+		return "", "", err
+	}
+	file, err := os.ReadFile(m.out)
+	if err != nil && !os.IsNotExist(err) {
+		return "", "", err
+	}
+	built, err := manifestBodyWithRead(codex, onDisk, readCodexFile)
+	if err != nil {
+		return "", "", err
+	}
+	if onDisk.header {
+		built = generatedHeader(manifestPath, built)
+	}
+	if bytes.Equal(file, actual) && bytes.Equal(built, want) {
+		return absorbAdvice(codex, m, want, actual, force, catalog)
+	}
+	return codexSharedForceHint(codex, m, want, actual, catalog)
 }
 
 // splitEditAdvice replaces the draft note of a refused plan: status saves no draft.
@@ -4630,15 +4669,15 @@ func builtDiffers(codex string, m manifest, manifestPath string, want, actual []
 		return fmt.Sprintf("%s: built output differs from its fragments — edit the fragment and run `lex build --codex %s`", out, codexArg), false
 	}
 	if fragmentsChanged && fileChanged {
-		sharedFlag, sharedHint, err := codexSharedForceHint(codex, m, want, actual, catalog)
+		sharedFlag, sharedHint, err := checkedAbsorbAdvice(codex, m, want, actual, true, catalog)
 		if err != nil {
-			return fmt.Sprintf("%s: %s", out, pathDetail(out, err.Error())), false
+			return fmt.Sprintf("%s: built output differs from its fragments — %s", out, keepFragmentsAdvice(out, codexArg, fileArg, err)), false
 		}
 		return fmt.Sprintf("%s: built output differs from its fragments — run `lex absorb --force%s --codex %s %s` to keep the file, or `lex build --force --codex %s %s` to keep the fragments%s", out, sharedFlag, codexArg, fileArg, codexArg, fileArg, sharedHint), true
 	}
-	sharedFlag, sharedHint, err := codexSharedForceHint(codex, m, want, actual, catalog)
+	sharedFlag, sharedHint, err := checkedAbsorbAdvice(codex, m, want, actual, false, catalog)
 	if err != nil {
-		return fmt.Sprintf("%s: %s", out, pathDetail(out, err.Error())), false
+		return fmt.Sprintf("%s: built output differs from its fragments — edit the fragment and run `lex build --codex %s`; absorb cannot keep this edit: %s", out, codexArg, pathDetail(out, err.Error())), false
 	}
 	return fmt.Sprintf("%s: built output differs from its fragments — edit the fragment and run `lex build --codex %s`, or keep this edit with `lex absorb%s --codex %s %s`%s", out, codexArg, sharedFlag, codexArg, fileArg, sharedHint), true
 }
@@ -5613,36 +5652,18 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 		entry.Refusal = refusal
 		return nil
 	}
-	built, edited := want, actual
-	if m.header {
-		built, edited = withoutGeneratedHeader(want, manifestPath), withoutGeneratedHeader(actual, manifestPath)
+	sharedFlag, sharedHint, refusal := absorbAdvice(codex, m, want, actual, fragmentsChanged, catalog)
+	if fragmentsChanged {
+		entry.KeepFragments = "lex build --force --codex " + target
 	}
-	if turnedWhollyCRLF(built, edited) {
-		// lex absorb refuses such a file, with --force too.
-		entry.Refusal = pathDetail(m.out, wholeFileCRLFRefusal(m.out, codex, "lex absorb", built).Error())
+	if refusal != nil {
+		entry.Refusal = pathDetail(m.out, refusal.Error())
 		return nil
 	}
 	if !fragmentsChanged {
-		sharedFlag, sharedHint, planErr := planReorderAbsorb(codex, m, want, actual, catalog)
-		if planErr != nil {
-			entry.Command = ""
-			entry.Refusal = pathDetail(m.out, planErr.Error())
-			return nil
-		}
 		entry.Command = "lex absorb" + sharedFlag + " --codex " + target
 		entry.SharedHint = sharedHint
 		return nil
-	}
-	entry.Command = "lex absorb --codex " + target
-	entry.KeepFragments = "lex build --force --codex " + target
-	sharedFlag, sharedHint, err := codexSharedForceHint(codex, m, want, actual, catalog)
-	if err != nil {
-		if isPurposeAdviceRefusal(err) {
-			entry.Command = ""
-			entry.Refusal = pathDetail(m.out, err.Error())
-			return nil
-		}
-		return err
 	}
 	entry.Command = "lex absorb --force" + sharedFlag + " --codex " + target
 	entry.SharedHint = sharedHint

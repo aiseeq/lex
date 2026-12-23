@@ -616,6 +616,8 @@ func statusLine(entry *lex.StatusEntry) string {
 			return prefix + "cannot read the file: " + entry.Problem
 		}
 		return prefix + "cannot build from the fragments: " + entry.Problem
+	case entry.Refusal != "" && entry.KeepFragments != "":
+		return prefix + entry.Refusal + "; or run " + entry.KeepFragments + " to keep the fragments and drop the file's edits"
 	case entry.Refusal != "":
 		return prefix + entry.Refusal
 	case entry.ForeignCodex != "":

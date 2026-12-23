@@ -121,9 +121,12 @@ func TestStatusAdviceMatchesAbsorb(t *testing.T) {
 	}
 	pool := []string{"- A one.\n", "- B two.\n", "- C three.\n", "- A one more.\n", "- New rule.\n", "\n", "  detail.\n", "  Зачем: goal 0\n"}
 	for _, mode := range []struct {
-		name               string
-		print, manifestOff bool
-	}{{name: "not printed"}, {name: "printed", print: true}, {name: "off for the file", print: true, manifestOff: true}} {
+		name                         string
+		print, manifestOff, fragment bool
+	}{
+		{name: "not printed"}, {name: "printed", print: true}, {name: "off for the file", print: true, manifestOff: true},
+		{name: "fragment changed", fragment: true}, {name: "fragment changed, printed", fragment: true, print: true},
+	} {
 		t.Run(mode.name, func(t *testing.T) {
 			random := rand.New(rand.NewSource(1)) // a repeatable sequence of edits
 			advised, refused := 0, 0
@@ -157,14 +160,28 @@ func TestStatusAdviceMatchesAbsorb(t *testing.T) {
 					edited = strings.ReplaceAll(edited, "\n", "\r\n")
 				}
 				mustWrite(t, out, []byte(edited))
+				if mode.fragment {
+					path := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[len(m.parts)-1])+".md")
+					mustWrite(t, path, bytes.Replace(mustRead(t, path), []byte("- C three."), []byte("- C three in the fragment."), 1))
+				}
 				entries, err := StatusWithHome(codex, filepath.Dir(codex))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(entries) == 0 {
+				if len(entries) == 0 || mode.fragment && entries[0].KeepFragments == "" {
 					continue
 				}
-				absorbErr := Absorb(codex, out, AbsorbOptions{})
+				_, checkErr := CheckWithWarnings(codex, CheckOptions{})
+				if checkErr == nil || strings.Contains(checkErr.Error(), "`lex absorb --") != (entries[0].Command != "") {
+					t.Fatalf("edit %q of %q: status = %+v; check = %v, want the same advice", edited, source, entries[0], checkErr)
+				}
+				if mode.fragment {
+					plain := Absorb(codex, out, AbsorbOptions{})
+					if plain == nil || strings.Contains(plain.Error(), "`lex absorb --force") != (entries[0].Command != "") || !strings.Contains(plain.Error(), "lex build --force") {
+						t.Fatalf("edit %q of %q: status = %+v; absorb = %v, want the same advice", edited, source, entries[0], plain)
+					}
+				}
+				absorbErr := Absorb(codex, out, AbsorbOptions{Force: mode.fragment})
 				if (entries[0].Command != "") != (absorbErr == nil) {
 					t.Fatalf("edit %q of %q: status = %q, refusal %q; absorb = %v", edited, source, entries[0].Command, entries[0].Refusal, absorbErr)
 				}
