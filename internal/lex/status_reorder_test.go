@@ -113,6 +113,49 @@ func TestStatusRefusesReadOnlyManifestForMovedRules(t *testing.T) {
 	}
 }
 
+func TestStatusRefusesReadOnlyFragmentForMovedRules(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	codex, out, _, m := purposeFixture(t, "- Read the book.\n- Write the note.\n")
+	mustWrite(t, out, []byte("- Write the note.\n- Read the book.\n"))
+	if err := os.Chmod(filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := StatusWithHome(codex, filepath.Dir(codex))
+	if absorbErr := Absorb(codex, out, AbsorbOptions{}); absorbErr == nil {
+		t.Fatal("absorb accepted a read-only fragment")
+	}
+	if err != nil || len(entries) != 1 || entries[0].Command != "" || !strings.Contains(entries[0].Refusal, "check write permission") {
+		t.Fatalf("status = %+v, %v; want a refusal for the read-only fragment", entries, err)
+	}
+}
+
+func TestStatusHidesForceThatFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	codex, out, _ := ownerFixture(t, "- Read the book.\n- Write the note.\n", "book", "note")
+	mustWrite(t, out, []byte("- Write the note.\n"))
+	refusal := func() string {
+		t.Helper()
+		entries, err := StatusWithHome(codex, filepath.Dir(codex))
+		if err != nil || len(entries) != 1 || !strings.Contains(entries[0].Refusal, errAbsorbHeaderLoss.Error()) {
+			t.Fatalf("status = %+v, %v; want the header loss refusal", entries, err)
+		}
+		return entries[0].Refusal
+	}
+	if got := refusal(); !strings.Contains(got, "`lex absorb --force") {
+		t.Fatalf("refusal = %q; want absorb --force, which works", got)
+	}
+	if err := os.Chmod(manifestOf(t, codex, "rules.md"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusal(); strings.Contains(got, "`lex absorb --force") {
+		t.Fatalf("refusal = %q; absorb --force fails on a read-only manifest", got)
+	}
+}
+
 // Whatever the edit, status advises absorb exactly when absorb would succeed.
 func TestStatusAdviceMatchesAbsorb(t *testing.T) {
 	sources := [][]string{

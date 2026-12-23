@@ -3629,7 +3629,12 @@ func absorbAdvice(codex string, m manifest, built, actual []byte, force bool, ca
 	if err != nil {
 		return "", "", splitEditAdvice(err)
 	}
-	if plan == nil { // absorb moves whole fragments with their headers and writes only the manifest
+	if plan == nil { // absorb moves whole fragments with their headers and rewrites each of them
+		for _, id := range m.parts {
+			if err := checkCodexFileWritable(filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")); err != nil {
+				return "", "", err
+			}
+		}
 		return flag, hint, checkCodexFileWritable(manifestPath)
 	}
 	if plan.purposeRefusal != nil {
