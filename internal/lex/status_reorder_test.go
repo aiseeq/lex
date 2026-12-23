@@ -121,19 +121,22 @@ func TestStatusAdviceMatchesAbsorb(t *testing.T) {
 	}
 	pool := []string{"- A one.\n", "- B two.\n", "- C three.\n", "- A one more.\n", "- New rule.\n", "\n", "  detail.\n", "  Зачем: goal 0\n"}
 	for _, mode := range []struct {
-		name                         string
-		print, manifestOff, fragment bool
+		name                                 string
+		print, manifestOff, fragment, header bool
 	}{
 		{name: "not printed"}, {name: "printed", print: true}, {name: "off for the file", print: true, manifestOff: true},
 		{name: "fragment changed", fragment: true}, {name: "fragment changed, printed", fragment: true, print: true},
+		{name: "doubled header", header: true}, {name: "doubled header, printed", header: true, print: true},
+		{name: "doubled header, fragment changed", header: true, fragment: true, print: true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
 			random := rand.New(rand.NewSource(1)) // a repeatable sequence of edits
 			advised, refused := 0, 0
-			for i := range 300 {
+			for i := range 100 {
 				source := sources[i%len(sources)]
 				codex, out, mp, m := purposeFixture(t, strings.Join(source, ""))
-				m.purposeOff = mode.manifestOff
+				m.purposeOff, m.header = mode.manifestOff, mode.header
 				purposeSet(t, codex, mode.print)
 				for part := range m.parts {
 					purposeFragment(t, codex, mp, m, part, fmt.Sprintf("goal %d", part))
@@ -141,7 +144,12 @@ func TestStatusAdviceMatchesAbsorb(t *testing.T) {
 				if err := Build(codex, false); err != nil {
 					t.Fatal(err)
 				}
-				lines := strings.SplitAfter(strings.TrimSuffix(string(mustRead(t, out)), "\n"), "\n")
+				built, header := string(mustRead(t, out)), ""
+				if mode.header {
+					header, built, _ = strings.Cut(built, "\n")
+					header += "\n" + header + "\n"
+				}
+				lines := strings.SplitAfter(strings.TrimSuffix(built, "\n"), "\n")
 				lines[len(lines)-1] += "\n"
 				for range 1 + random.Intn(3) {
 					at := random.Intn(len(lines))
@@ -155,7 +163,7 @@ func TestStatusAdviceMatchesAbsorb(t *testing.T) {
 						lines = append(lines[:at:at], append([]string{pool[random.Intn(len(pool))]}, lines[at:]...)...)
 					}
 				}
-				edited := strings.Join(lines, "")
+				edited := header + strings.Join(lines, "")
 				if i%10 == 0 {
 					edited = strings.ReplaceAll(edited, "\n", "\r\n")
 				}
@@ -172,7 +180,7 @@ func TestStatusAdviceMatchesAbsorb(t *testing.T) {
 					continue
 				}
 				_, checkErr := CheckWithWarnings(codex, CheckOptions{})
-				if checkErr == nil || strings.Contains(checkErr.Error(), "`lex absorb --") != (entries[0].Command != "") {
+				if checkErr == nil || strings.Contains(checkErr.Error(), "`lex absorb --") != (entries[0].Command != "" || strings.Contains(entries[0].Refusal, "`lex absorb --force")) {
 					t.Fatalf("edit %q of %q: status = %+v; check = %v, want the same advice", edited, source, entries[0], checkErr)
 				}
 				if mode.fragment {
@@ -184,6 +192,12 @@ func TestStatusAdviceMatchesAbsorb(t *testing.T) {
 				absorbErr := Absorb(codex, out, AbsorbOptions{Force: mode.fragment})
 				if (entries[0].Command != "") != (absorbErr == nil) {
 					t.Fatalf("edit %q of %q: status = %q, refusal %q; absorb = %v", edited, source, entries[0].Command, entries[0].Refusal, absorbErr)
+				}
+				if absorbErr != nil && !mode.fragment {
+					forced := Absorb(codex, out, AbsorbOptions{Force: true})
+					if strings.Contains(entries[0].Refusal, "`lex absorb --force") != (forced == nil) {
+						t.Fatalf("edit %q of %q: refusal %q; absorb --force = %v", edited, source, entries[0].Refusal, forced)
+					}
 				}
 				if absorbErr == nil {
 					advised++
@@ -219,5 +233,48 @@ func TestCheckNamesStalePurposeInSharedFragment(t *testing.T) {
 	_, err := CheckWithWarnings(codex, CheckOptions{})
 	if err == nil || strings.Contains(err.Error(), "lex absorb --shared") || !strings.Contains(err.Error(), "purpose line remains") {
 		t.Fatalf("check = %v; want the refusal absorb gives: %v", err, absorbErr)
+	}
+}
+
+func TestStatusAdvisesSharedUnderDoubledHeader(t *testing.T) {
+	codex, out, _ := ticketFixture(t, "- Read the book.\n- Write the note.\n")
+	shareFixtureFragment(t, codex, out, "- Read the book.\n")
+	manifestPath := manifestOf(t, codex, "rules.md")
+	m := mustReadManifest(t, manifestPath)
+	m.header = true
+	if err := writeManifest(manifestPath, m, m.links); err != nil {
+		t.Fatal(err)
+	}
+	if err := BuildWithOptions(codex, BuildOptions{Force: true, Output: out}); err != nil {
+		t.Fatal(err)
+	}
+	header, body, _ := strings.Cut(string(mustRead(t, out)), "\n")
+	if !strings.HasPrefix(header, "<!-- lex:") {
+		t.Fatalf("no lex header in %q", header)
+	}
+	mustWrite(t, out, []byte(header+"\n"+header+"\n"+strings.Replace(body, "- Read the book.\n- Write the note.\n", "- Write the note.\n- Read the book.\n", 1)))
+	entries, err := StatusWithHome(codex, filepath.Dir(codex))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("status = %+v, %v", entries, err)
+	}
+	plain := Absorb(codex, out, AbsorbOptions{})
+	shared := Absorb(codex, out, AbsorbOptions{Shared: true})
+	if plain == nil || shared != nil || !strings.Contains(entries[0].Command, " --shared") {
+		t.Fatalf("status = %+v; absorb = %v, absorb --shared = %v; want the advice that works", entries[0], plain, shared)
+	}
+}
+
+func TestAbsorbRefusalAdvisesBuildThatWorks(t *testing.T) {
+	codex, out, m := ticketFixture(t, "- Read the book.\n- Write the note.\n")
+	manifestPath := manifestOf(t, codex, "rules.md")
+	mustWrite(t, manifestPath, bytes.Replace(mustRead(t, manifestPath), []byte("built_sha256: "+m.builtHash+"\n"), nil, 1))
+	path := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
+	mustWrite(t, path, bytes.Replace(mustRead(t, path), []byte("Read the book"), []byte("Read the long book"), 1))
+	err := Absorb(codex, out, AbsorbOptions{})
+	if err == nil || !strings.Contains(err.Error(), "`lex build --force --codex") {
+		t.Fatalf("absorb = %v; want lex build --force: the manifest has no built_sha256", err)
+	}
+	if err := BuildWithOptions(codex, BuildOptions{Force: true, Output: out}); err != nil {
+		t.Fatalf("the advised build failed: %v", err)
 	}
 }

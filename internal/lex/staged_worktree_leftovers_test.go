@@ -1,6 +1,7 @@
 package lex
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -48,6 +49,32 @@ func TestStagedWorktreeAdviceNamesMainCheckout(t *testing.T) {
 	}
 	if !strings.Contains(message, "`lex build` rewrites "+strconv.Quote(output)+", not "+strconv.Quote(worktreeOutput)) {
 		t.Errorf("build warning does not name the file it rewrites: %v", err)
+	}
+}
+
+// lex build writes the main checkout's file, so it is no way out for an edit in the worktree copy.
+func TestWorktreeCopyRefusalOmitsBuildForce(t *testing.T) {
+	codex, out, m := ticketFixture(t, "- Read the book.\n- Write the note.\n")
+	manifestPath := manifestOf(t, codex, "rules.md")
+	path := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
+	mustWrite(t, path, bytes.Replace(mustRead(t, path), []byte("Read the book"), []byte("Read the long book"), 1))
+	edited := bytes.ReplaceAll(mustRead(t, out), []byte("\n"), []byte("\r\n"))
+	mustWrite(t, out, edited)
+	want, err := manifestBody(codex, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := listManifestCatalog(codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, _ := builtDiffers(codex, m, manifestPath, want, edited, catalog, nil)
+	if !strings.Contains(own, "absorb --force cannot keep the file") || !strings.Contains(own, "lex build --force") {
+		t.Fatalf("problem = %q; want the reason and lex build --force", own)
+	}
+	tree, _ := builtDiffers(codex, m, manifestPath, want, edited, catalog, &outputCopy{})
+	if !strings.Contains(tree, "absorb --force cannot keep the file") || strings.Contains(tree, "lex build --force") {
+		t.Fatalf("problem = %q; want the reason without lex build --force", tree)
 	}
 }
 

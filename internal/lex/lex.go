@@ -3579,14 +3579,14 @@ func forceRefusal(codex, target, selected string, built, actual []byte, m manife
 		}
 		return fmt.Errorf("%s: %s; run `lex absorb --force%s --codex %s %s` to keep the file and lose fragment text edits not in it, or `lex build --force --codex %s %s` to keep the fragments and lose file edits%s", target, conflict, sharedFlag, codexArg, fileArg, codexArg, fileArg, sharedHint)
 	}
-	conflict := "fragments changed since the last build"
-	if m.builtHash == "" {
-		conflict = "the fragments differ from the manifest"
+	conflict, build := "fragments changed since the last build", ""
+	if m.builtHash == "" { // lex build refuses such a manifest without --force
+		conflict, build = "the fragments differ from the manifest", " --force"
 	}
 	if refusal != nil {
-		return fmt.Errorf("%s: %s; run `lex build --codex %s %s` to carry fragment edits into the file", target, conflict, codexArg, fileArg)
+		return fmt.Errorf("%s: %s; run `lex build%s --codex %s %s` to carry fragment edits into the file", target, conflict, build, codexArg, fileArg)
 	}
-	return fmt.Errorf("%s: %s; run `lex build --codex %s %s` to carry fragment edits into the file, or `lex absorb --force%s --codex %s %s` to discard them%s", target, conflict, codexArg, fileArg, sharedFlag, codexArg, fileArg, sharedHint)
+	return fmt.Errorf("%s: %s; run `lex build%s --codex %s %s` to carry fragment edits into the file, or `lex absorb --force%s --codex %s %s` to discard them%s", target, conflict, build, codexArg, fileArg, sharedFlag, codexArg, fileArg, sharedHint)
 }
 
 // keepFragmentsAdvice names why absorb --force cannot keep the file and the command that keeps the fragments.
@@ -3596,16 +3596,6 @@ func keepFragmentsAdvice(out, codexArg, fileArg string, refusal error) string {
 
 func sharedHintPlanRefusal(err error) bool {
 	return absorbBoundaryConflict(err) || errors.Is(err, errInvalidEditedFragmentLineBounds)
-}
-
-type purposeAdviceRefusal struct{ err error }
-
-func (e *purposeAdviceRefusal) Error() string { return e.err.Error() }
-func (e *purposeAdviceRefusal) Unwrap() error { return e.err }
-
-func isPurposeAdviceRefusal(err error) bool {
-	var refusal *purposeAdviceRefusal
-	return errors.As(err, &refusal)
 }
 
 func codexSharedForceHint(codex string, m manifest, built, actual []byte, catalog *manifestCatalog) (string, string, error) {
@@ -3628,11 +3618,12 @@ func absorbAdvice(codex string, m manifest, built, actual []byte, force bool, ca
 	if err != nil {
 		return "", "", err
 	}
+	builtText, text := built, actual
 	if m.header {
-		built, actual = withoutGeneratedHeader(built, manifestPath), withoutGeneratedHeader(actual, manifestPath)
+		builtText, text = withoutGeneratedHeader(built, manifestPath), withoutGeneratedHeader(actual, manifestPath)
 	}
-	if turnedWhollyCRLF(built, actual) {
-		return "", "", wholeFileCRLFRefusal(m.out, codex, "lex absorb", built)
+	if turnedWhollyCRLF(builtText, text) {
+		return "", "", wholeFileCRLFRefusal(m.out, codex, "lex absorb", builtText)
 	}
 	flag, hint, plan, err := planSharedForceHint(codex, m, built, actual, catalog)
 	if err != nil {
@@ -3645,6 +3636,11 @@ func absorbAdvice(codex string, m manifest, built, actual []byte, force bool, ca
 		return "", "", plan.purposeRefusal
 	}
 	lost, err := plan.checkHeaderLoss(codex, m.parts, force)
+	if errors.Is(err, errAbsorbHeaderLoss) {
+		if forceFlag, forceHint, refusal := absorbAdvice(codex, m, built, actual, true, catalog); refusal == nil {
+			err = fmt.Errorf("%w; run `lex absorb --force%s --codex %s %s` to keep the file and lose these fields%s", err, forceFlag, ShellQuoteArg(codex), ShellQuoteArg(m.out), forceHint)
+		}
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -3724,7 +3720,7 @@ func planSharedForceHint(codex string, m manifest, built, actual []byte, catalog
 	}
 	if turnedWhollyCRLF(built, actual) {
 		if uniformLineEnding(absorbLines(built)) == lineEndingMixed {
-			return "", "", nil, &purposeAdviceRefusal{err: wholeFileCRLFRefusal(selected, codex, "lex absorb", built)}
+			return "", "", nil, wholeFileCRLFRefusal(selected, codex, "lex absorb", built)
 		}
 		actual = bytes.ReplaceAll(actual, []byte("\r\n"), []byte("\n"))
 	}
@@ -3764,10 +3760,10 @@ func planSharedForceHint(codex string, m manifest, built, actual []byte, catalog
 		return "", "", &plan, nil
 	}
 	if plan.purposeRefusal != nil {
-		return "", "", nil, &purposeAdviceRefusal{err: plan.purposeRefusal}
+		return "", "", nil, plan.purposeRefusal
 	}
 	if err := plan.checkReorder(codex, manifest, catalog); err != nil {
-		return "", "", nil, &purposeAdviceRefusal{err: err}
+		return "", "", nil, err
 	}
 	return " --shared", "; --shared lets this file replace the fragments shared with " + strings.Join(others, ", ") + ": their edits there that are not in this file are lost", &plan, nil
 }
@@ -4670,6 +4666,9 @@ func builtDiffers(codex string, m manifest, manifestPath string, want, actual []
 	}
 	if fragmentsChanged && fileChanged {
 		sharedFlag, sharedHint, err := checkedAbsorbAdvice(codex, m, want, actual, true, catalog)
+		if err != nil && copyOf != nil { // lex build writes m.out, so it cannot settle the copy
+			return fmt.Sprintf("%s: built output differs from its fragments — absorb --force cannot keep the file: %s", out, pathDetail(out, err.Error())), false
+		}
 		if err != nil {
 			return fmt.Sprintf("%s: built output differs from its fragments — %s", out, keepFragmentsAdvice(out, codexArg, fileArg, err)), false
 		}
