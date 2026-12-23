@@ -29,9 +29,8 @@ tasks:
     env: {GOWORK: "off"}
     run: [glint check .]
 
-# Гейт: go vet (graft сам), gofmt, тесты и glint без находок.
+# Гейт: go vet и gofmt (graft сам), тесты и glint без находок.
 gate:
-  - sh: 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }'
   - task: test
   - task: glint
 
