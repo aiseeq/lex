@@ -1,6 +1,8 @@
 package lex
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -313,6 +315,68 @@ func TestCheckStagedUsesDiskExternalTextRefSettings(t *testing.T) {
 	warnings, err := checkInWithWarnings(t, repo, codex)
 	if err == nil || !strings.Contains(err.Error(), "external path must be absolute or start with ~/") {
 		t.Fatalf("staged check should keep reading external settings from disk: warnings=%v err=%v", warnings, err)
+	}
+}
+
+func TestStagedCheckFindsNewBrokenLinkInUnchangedFile(t *testing.T) {
+	repo := t.TempDir()
+	codex := filepath.Join(repo, "codex")
+	for name, body := range map[string]string{
+		"water.md":  "# Полив\n\n## Ночь\n\nТекст.\n",
+		"source.md": "См. [ночной полив](water.md#ночь).\n\nСм. [туман](water.md#туман).\n",
+	} {
+		if err := importData(codex, filepath.Join(repo, name), name, []byte(body), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		c.Dir = repo
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "initial")
+	frags, err := filepath.Glob(filepath.Join(codex, "frag", "water.md", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := 0
+	for _, frag := range frags {
+		raw, err := os.ReadFile(frag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "## Ночь\n") {
+			mustWrite(t, frag, []byte(strings.Replace(string(raw), "## Ночь\n", "## Утро\n", 1)))
+			renamed++
+		}
+	}
+	if renamed != 1 {
+		t.Fatalf("renamed the heading in %d fragments, want 1", renamed)
+	}
+	if err := Build(codex, false); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	warnings, err := checkInWithWarnings(t, repo, codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var links []string
+	for _, warning := range warnings {
+		if strings.Contains(warning, "kind 2") {
+			links = append(links, warning)
+		}
+	}
+	if len(links) != 1 || !strings.Contains(links[0], "source.md:1:") || !strings.Contains(links[0], "ночь") {
+		t.Fatalf("staged link warnings = %q, want only the link broken by the staged heading", links)
 	}
 }
 
