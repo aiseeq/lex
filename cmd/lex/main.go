@@ -53,7 +53,7 @@ var commandHelpTable = []commandHelp{
 	{"build", "--codex DIR [--check] [--force] [--no-header] [FILE]", "собрать файлы из манифестов."},
 	{"absorb", "--codex DIR [--shared] [--force] FILE", "перенести правку собранного файла во фрагменты."},
 	{"sub", "--codex DIR [-n N] OLD NEW FILE | --codex DIR -F SPEC FILE", "заменить точный текст в собранном файле правкой его фрагментов и пересобрать файл; вход как у sub: ровно N совпадений, всё или ничего."},
-	{"check", "--codex DIR [--staged] [--outputs-under PATH] [--tree TREE] [--refs-only] [--decisions PATH] [--unmarked] [--roles]", "проверить кодекс и собранные файлы; предупреждать о ссылках по положению на строку, пункт, абзац или раздел и называть цель по смыслу; --roles печатает таблицу числа правил по ролям; см. lex guide."},
+	{"check", "--codex DIR [--staged] [--outputs-under PATH] [--tree TREE] [--refs-only] [--unmarked] [--roles]", "проверить кодекс и собранные файлы; предупреждать о ссылках по положению на строку, пункт, абзац или раздел и называть цель по смыслу; --roles печатает таблицу числа правил по ролям; см. lex guide."},
 	{"status", "--codex DIR", "показать изменившиеся файлы и команды для них."},
 	{"code-debt", "--codex DIR [--drop TARGET]", "показать или удалить запись о долге ссылок на код."},
 	{"code-confirm", "--codex DIR FRAGMENT", "подтвердить ссылки фрагмента на код."},
@@ -141,7 +141,7 @@ func flagValue(args []string, index *int, flag, description string) (string, err
 }
 
 type cliOptions struct {
-	command, codex, source, outputsUnder, tree, decisions, report, drop        string
+	command, codex, source, outputsUnder, tree, report, drop                   string
 	refresh, check, force, shared, staged, noHeader, refsOnly, unmarked, roles bool
 	applyQuotes                                                                bool
 	rawArgs                                                                    []string // sub: its arguments, read by parseSubArguments
@@ -241,7 +241,7 @@ func parseArguments(args []string) (cliOptions, error) {
 			opts.shared = true
 		case "--staged":
 			opts.staged = true
-		case "--decisions", "--outputs-under", "--tree", "--report":
+		case "--outputs-under", "--tree", "--report":
 			value, err := flagValue(args, &i, arg, "a path")
 			if err != nil {
 				return opts, err
@@ -306,8 +306,6 @@ func parseDrop(opts *cliOptions, args []string, index *int) error {
 
 func setCheckPath(opts *cliOptions, flag, value string) {
 	switch flag {
-	case "--decisions":
-		opts.decisions = value
 	case "--outputs-under":
 		opts.outputsUnder = value
 	case "--tree":
@@ -369,7 +367,7 @@ func dispatch(opts cliOptions) error {
 }
 
 func quotesToBasisCommand(o cliOptions) error {
-	if o.source != "" || o.check || o.refresh || o.force || o.shared || o.staged || o.noHeader || o.refsOnly || o.unmarked || o.decisions != "" || o.report == "" || o.tree != "" && o.outputsUnder == "" {
+	if o.source != "" || o.check || o.refresh || o.force || o.shared || o.staged || o.noHeader || o.refsOnly || o.unmarked || o.report == "" || o.tree != "" && o.outputsUnder == "" {
 		return usage("usage: lex quotes-to-basis --codex DIR --report FILE [--apply] [--outputs-under PATH [--tree TREE]]")
 	}
 	return lex.QuotesToBasis(o.codex, lex.QuotesToBasisOptions{Apply: o.applyQuotes, Report: o.report, OutputsUnder: o.outputsUnder, Tree: o.tree})
@@ -573,7 +571,7 @@ func checkCommand(o cliOptions) error {
 	if o.roles {
 		return roleReportCommand(o.codex)
 	}
-	warnings, err := lex.CheckWithWarnings(o.codex, lex.CheckOptions{Staged: o.staged, OutputsUnder: o.outputsUnder, Tree: o.tree, RefsOnly: o.refsOnly, Decisions: o.decisions})
+	warnings, err := lex.CheckWithWarnings(o.codex, lex.CheckOptions{Staged: o.staged, OutputsUnder: o.outputsUnder, Tree: o.tree, RefsOnly: o.refsOnly})
 	seenUnmarked := make(map[string]bool)
 	for _, warning := range warnings {
 		if lex.IsPermanentRuleNote(warning) || lex.IsRoleBudgetNote(warning) {
@@ -608,8 +606,8 @@ func validateCheckOptions(o cliOptions) error {
 	if o.staged && o.outputsUnder != "" {
 		return usage("--staged cannot be combined with --outputs-under")
 	}
-	if o.roles && (o.staged || o.outputsUnder != "" || o.refsOnly || o.unmarked || o.decisions != "") {
-		return usage("--roles cannot be combined with --staged, --outputs-under, --refs-only, --unmarked, or --decisions")
+	if o.roles && (o.staged || o.outputsUnder != "" || o.refsOnly || o.unmarked) {
+		return usage("--roles cannot be combined with --staged, --outputs-under, --refs-only, or --unmarked")
 	}
 	return nil
 }

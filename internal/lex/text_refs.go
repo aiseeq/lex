@@ -30,19 +30,13 @@ func (f textRefFinding) String() string {
 }
 
 var (
-	decisionRef              = regexp.MustCompile("(?i)decisions(?:\\.md)?[`»]?[ ,:]+[`«]?([a-z0-9]+(?:-[a-z0-9]+)+)")
-	decisionNext             = regexp.MustCompile("^`?\\s*,\\s*`?([a-z0-9]+(?:-[a-z0-9]+)+)")
-	backSlug                 = regexp.MustCompile("`([a-z0-9]+(?:-[a-z0-9]+)+)`")
-	backSlugContext          = regexp.MustCompile(`(?i)(?:по|решени[а-я]*|запис[а-я]*|снят[а-я]*)\s*:?\s*$`)
-	backSlugNoCeilingContext = regexp.MustCompile(`(?i)не потолок\s*:?\s*$`)
-	relativeSectionRef       = regexp.MustCompile(`(?i)раздел\s+(выше|ниже)`)
-	relativeAsideRef         = regexp.MustCompile(`(?i)(?:,\s*(выше|ниже)(?:\s*[),.;:]|$)|подробнее\s+(выше|ниже))`)
-	relativeNamedBelowRef    = regexp.MustCompile(`(?i)([^,\n]+),\s*ниже(?:\s*[),.;:]|$)`)
-	markdownBullet           = regexp.MustCompile(`^\s*[-*+]\s+`)
-	decisionHead             = regexp.MustCompile(`(?m)^##\s+([a-z0-9]+(?:-[a-z0-9]+)+)\s*$`)
-	quotedSection            = regexp.MustCompile(`(?i)(?:раздел[а-я]*|пункт[а-я]*|правил(?:о|у|е|ом)|подраздел[а-я]*)\s+«([^«»]+)»`)
-	historicalRuleRemoval    = regexp.MustCompile(`(?i)снима[а-я]*\s+.{0,180}правил[а-я]*\s+«[^«»]+»\s*$`)
-	historicalRuleStatus     = regexp.MustCompile(`(?i)^\s*(?:снят[а-я]*|отмен[а-я]*|упраздн[а-я]*)`)
+	relativeSectionRef    = regexp.MustCompile(`(?i)раздел\s+(выше|ниже)`)
+	relativeAsideRef      = regexp.MustCompile(`(?i)(?:,\s*(выше|ниже)(?:\s*[),.;:]|$)|подробнее\s+(выше|ниже))`)
+	relativeNamedBelowRef = regexp.MustCompile(`(?i)([^,\n]+),\s*ниже(?:\s*[),.;:]|$)`)
+	markdownBullet        = regexp.MustCompile(`^\s*[-*+]\s+`)
+	quotedSection         = regexp.MustCompile(`(?i)(?:раздел[а-я]*|пункт[а-я]*|правил(?:о|у|е|ом)|подраздел[а-я]*)\s+«([^«»]+)»`)
+	historicalRuleRemoval = regexp.MustCompile(`(?i)снима[а-я]*\s+.{0,180}правил[а-я]*\s+«[^«»]+»\s*$`)
+	historicalRuleStatus  = regexp.MustCompile(`(?i)^\s*(?:снят[а-я]*|отмен[а-я]*|упраздн[а-я]*)`)
 	// interfaceSection is a section of a screen, bot or site named right before it («в журнале раздела «Сводка»»), not of a
 	// document. Page and appendix are left out: a document has them too.
 	interfaceSection = regexp.MustCompile(`(?i)(?:^|[^а-яё])(?:(?:журнал|экран|интерфейс|сайт|бот)(?:а|у|ом|е|ы|ов|ах|ам|ами)?|меню|вкладк(?:а|и|е|у|ой|ах|ам|ами)|вкладок|панел(?:ь|и|ью|ей|ях|ям|ями))\s+раздела\s+«[^«»]+»$`)
@@ -85,7 +79,6 @@ var (
 	sectionNumbered = regexp.MustCompile(`^[0-9]{1,6}[a-zа-я]?\.\s+`)
 	boldLine        = regexp.MustCompile(`^\*\*[^*]+\*\*:?$`)
 	nearbyRef       = regexp.MustCompile("`([^`\\n]+\\.md)`\\s+рядом")
-	backDecision    = regexp.MustCompile("`([a-z0-9]+(?:-[a-z0-9]+)+)`\\s+в\\s+`[^`]*decisions\\.md`")
 )
 
 // stepFileToken is a file named as `x.md` or as a Markdown link [x](x.md#part).
@@ -100,7 +93,6 @@ type textRefException struct {
 
 type textRefSettings struct {
 	TextRefs struct {
-		Decisions  string             `json:"decisions"`
 		Exceptions []textRefException `json:"exceptions"`
 		External   []string           `json:"external"`
 	} `json:"text_refs"`
@@ -109,12 +101,12 @@ type textRefSettings struct {
 type textCorpus map[string][]byte
 
 func checkTextRefs(codex string, options CheckOptions) ([]string, error) {
-	corpus, old, journal, exceptions, skills, err := loadTextCorpus(codex, options)
+	corpus, old, exceptions, err := loadTextCorpus(codex, options)
 	if err != nil {
 		return nil, err
 	}
 	staged := options.stagedPaths
-	findings, unused := applyTextRefExceptions(corpus, findTextRefsWithSkills(corpus, journal, skills), exceptions, filepath.Dir(codex))
+	findings, unused := applyTextRefExceptions(corpus, findTextRefs(corpus), exceptions, filepath.Dir(codex))
 	externalCorpus, externalPaths, missingExternal, err := loadExternalTextCorpus(codex, options.OutputsUnder, corpus)
 	if err != nil {
 		return nil, err
@@ -125,22 +117,21 @@ func checkTextRefs(codex string, options CheckOptions) ([]string, error) {
 		combined[path], combinedOld[path] = data, data
 	}
 	if len(externalCorpus) > 0 {
-		findings = append(findings, distinctExternalFindings(findTextRefsForPaths(combined, journal, skills, externalPaths, externalPaths), externalPaths)...)
+		findings = append(findings, distinctExternalFindings(findTextRefsForPaths(combined, externalPaths, externalPaths), externalPaths)...)
 	}
 	baseline := map[textRefKey]bool{}
 	if old != nil {
-		oldFindings, _ := applyTextRefExceptions(old, findTextRefsWithSkills(old, journal, skills), exceptions, filepath.Dir(codex))
+		oldFindings, _ := applyTextRefExceptions(old, findTextRefs(old), exceptions, filepath.Dir(codex))
 		for _, f := range oldFindings {
 			baseline[refKey(f)] = true
 		}
 		if len(externalCorpus) > 0 {
-			for _, f := range findTextRefsForPaths(combinedOld, journal, skills, externalPaths, externalPaths) {
+			for _, f := range findTextRefsForPaths(combinedOld, externalPaths, externalPaths) {
 				baseline[refKey(f)] = true
 			}
 		}
 	}
 	warnings := append(append([]string(nil), unused...), missingExternal...)
-	var problems []string
 	for _, f := range findings {
 		if baseline[refKey(f)] {
 			continue
@@ -150,13 +141,9 @@ func checkTextRefs(codex string, options CheckOptions) ([]string, error) {
 			// an external file is read from disk where its path points; a corpus file is read from this worktree's index
 			finding.path = staged.treePath(f.path)
 		}
-		if f.kind == 1 && !externalPaths[f.path] {
-			problems = append(problems, finding.String())
-		} else {
-			warnings = append(warnings, finding.String())
-		}
+		warnings = append(warnings, finding.String())
 	}
-	return finishCheck(warnings, problems)
+	return finishCheck(warnings, nil)
 }
 
 // loadExternalTextCorpus reads the files listed in text_refs.external. A file
@@ -234,8 +221,6 @@ func refKey(f textRefFinding) textRefKey {
 type corpusReader struct {
 	staged       *stagedPaths
 	current, old textCorpus
-	// skills names every skill built by the codex, including outputs outside --outputs-under.
-	skills map[string]bool
 }
 
 func (r *corpusReader) textRefSettings(codex string) (textRefSettings, error) {
@@ -414,9 +399,6 @@ func (r *corpusReader) addManifest(path string, o CheckOptions) error {
 		return fmt.Errorf("read manifest %s: %w", path, err)
 	}
 	m, err := parseManifest(path, raw)
-	if err == nil {
-		r.noteSkill(m.out)
-	}
 	out, scopeErr := outputForRefs(m, o)
 	if scopeErr != nil {
 		return scopeErr
@@ -433,45 +415,10 @@ func (r *corpusReader) addManifest(path string, o CheckOptions) error {
 	return nil
 }
 
-func (r *corpusReader) noteSkill(out string) {
-	dir, file := filepath.Split(filepath.ToSlash(filepath.Clean(out)))
-	parent, name := filepath.Split(strings.TrimSuffix(dir, "/"))
-	if file != "SKILL.md" || name == "" || filepath.Base(strings.TrimSuffix(parent, "/")) != "skills" {
-		return
-	}
-	if r.skills == nil {
-		r.skills = map[string]bool{}
-	}
-	r.skills[name] = true
-}
-
-func (r *corpusReader) decisionPath(codex, override string, settings textRefSettings) (string, error) {
-	journal := override
-	if journal == "" {
-		journal = settings.TextRefs.Decisions
-	}
-	if journal == "" {
-		journal = filepath.Join(filepath.Dir(codex), "decisions.md")
-	}
-	if !filepath.IsAbs(journal) {
-		journal = filepath.Join(codex, journal)
-	}
-	return filepath.Clean(journal), nil
-}
-
-// decisionPathForCheck names the decision journal for the item count. With a broken tools.json it still names the journal
-// from --decisions or the default path, so the caller runs the other checks and reports the error with them.
-func (r *corpusReader) decisionPathForCheck(codex, override string, staged *stagedPaths) (string, error) {
-	r.staged = staged
-	settings, settingsErr := r.textRefSettings(codex)
-	journal, pathErr := r.decisionPath(codex, override, settings)
-	return journal, errors.Join(settingsErr, pathErr)
-}
-
-func loadTextCorpus(codex string, o CheckOptions) (textCorpus, textCorpus, string, []textRefException, map[string]bool, error) {
+func loadTextCorpus(codex string, o CheckOptions) (textCorpus, textCorpus, []textRefException, error) {
 	paths, err := filepath.Glob(filepath.Join(codex, "manifest", "*.yaml"))
 	if err != nil {
-		return nil, nil, "", nil, nil, fmt.Errorf("list manifests: %w", err)
+		return nil, nil, nil, fmt.Errorf("list manifests: %w", err)
 	}
 	r := corpusReader{current: textCorpus{}}
 	if o.Staged {
@@ -479,47 +426,22 @@ func loadTextCorpus(codex string, o CheckOptions) (textCorpus, textCorpus, strin
 		r.old = textCorpus{}
 		paths = mergePaths(paths, r.staged.indexedUnder(filepath.Join(codex, "manifest"), ".yaml"))
 		if err := r.prefetchStagedText(codex, o, paths); err != nil {
-			return nil, nil, "", nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	for _, path := range paths {
 		if err := r.addManifest(path, o); err != nil {
-			return nil, nil, "", nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	if len(r.current) == 0 && o.OutputsUnder != "" {
-		return r.current, r.old, "", nil, r.skills, nil
+		return r.current, r.old, nil, nil
 	}
 	settings, err := r.textRefSettings(codex)
 	if err != nil {
-		return nil, nil, "", nil, nil, err
+		return nil, nil, nil, err
 	}
-	journal, err := r.decisionPath(codex, o.Decisions, settings)
-	if err != nil {
-		return nil, nil, "", nil, nil, err
-	}
-	if o.Tree != "" {
-		mapped, err := outputForRefs(manifest{out: journal}, o)
-		if err != nil {
-			return nil, nil, "", nil, nil, err
-		}
-		if mapped != "" {
-			journal = mapped
-		}
-	}
-	if _, ok := r.current[journal]; !ok {
-		if err := r.add(journal); err != nil {
-			return nil, nil, "", nil, nil, err
-		}
-	}
-	if r.staged != nil {
-		if _, present := r.current[journal]; !present {
-			if _, wasPresent := r.old[journal]; wasPresent {
-				r.current[journal] = nil
-			}
-		}
-	}
-	return r.current, r.old, journal, settings.TextRefs.Exceptions, r.skills, nil
+	return r.current, r.old, settings.TextRefs.Exceptions, nil
 }
 
 func (r *corpusReader) prefetchStagedText(codex string, o CheckOptions, manifests []string) error {
@@ -537,24 +459,6 @@ func (r *corpusReader) prefetchStagedText(codex string, o CheckOptions, manifest
 	if err != nil {
 		return err
 	}
-	settings, err := r.textRefSettings(codex)
-	if err != nil {
-		return err
-	}
-	journal, err := r.decisionPath(codex, o.Decisions, settings)
-	if err != nil {
-		return err
-	}
-	if o.Tree != "" {
-		mapped, err := outputForRefs(manifest{out: journal}, o)
-		if err != nil {
-			return err
-		}
-		if mapped != "" {
-			journal = mapped
-		}
-	}
-	targets = append(targets, journal)
 	if err := r.staged.prefetch(targets); err != nil {
 		return err
 	}
@@ -579,7 +483,6 @@ func (r *corpusReader) stagedManifestTargets(manifests []string, o CheckOptions)
 		if parseErr != nil {
 			return nil, fmt.Errorf("parse manifest %s: %w", path, parseErr)
 		}
-		r.noteSkill(m.out)
 		if out != "" {
 			targets = append(targets, out)
 		}
@@ -590,9 +493,6 @@ func (r *corpusReader) stagedManifestTargets(manifests []string, o CheckOptions)
 type refScanner struct {
 	corpus          textCorpus
 	external        map[string]bool
-	slugs           map[string]bool
-	skills          map[string]bool
-	hasJournal      bool
 	path            string
 	line            string
 	number          int
@@ -645,88 +545,6 @@ func realCorpusPaths(corpus textCorpus) map[string]string {
 
 func (s *refScanner) add(kind int, missing string) {
 	s.found = append(s.found, textRefFinding{kind, s.path, s.number, s.line, missing})
-}
-
-func (s *refScanner) decisions() {
-	if !s.hasJournal {
-		return
-	}
-	for _, match := range decisionRef.FindAllStringSubmatchIndex(s.line, -1) {
-		s.decisionSlug(s.line[match[2]:match[3]])
-		rest := s.line[match[1]:]
-		for {
-			next := decisionNext.FindStringSubmatch(rest)
-			if next == nil {
-				break
-			}
-			s.decisionSlug(next[1])
-			rest = rest[len(next[0]):]
-		}
-	}
-	for _, match := range backDecision.FindAllStringSubmatch(s.line, -1) {
-		s.decisionSlug(match[1])
-	}
-	for _, match := range backSlug.FindAllStringSubmatch(s.line, -1) {
-		start := strings.Index(s.line, "`"+match[1]+"`")
-		prefix := strings.TrimSpace(s.line[:start])
-		context := backSlugContext.MatchString(prefix)
-		parenthetical := filepath.Base(s.path) == "decisions.md" && slugInParentheses(s.line, start, start+len(match[0]))
-		knownSkill := s.skills[match[1]]
-		for path := range s.corpus {
-			if strings.HasSuffix(filepath.ToSlash(path), "/skills/"+match[1]+"/SKILL.md") {
-				knownSkill = true
-				break
-			}
-		}
-		if s.slugs[match[1]] {
-			s.decisionSlug(match[1])
-		} else if context && !knownSkill || backSlugNoCeilingContext.MatchString(prefix) {
-			s.decisionSlug(match[1])
-		} else if parenthetical && !knownSkill && (strings.HasSuffix(prefix, "(") || insideQuote(s.line, start)) {
-			s.add(2, "неоднозначный slug в скобках: возможная запись "+match[1])
-		}
-	}
-}
-
-func slugInParentheses(line string, start, end int) bool {
-	depth, opening := 0, -1
-	for i := start - 1; i >= 0; i-- {
-		if line[i] == ')' {
-			depth++
-		} else if line[i] == '(' {
-			if depth == 0 {
-				opening = i
-				break
-			}
-			depth--
-		}
-	}
-	if opening < 0 {
-		return false
-	}
-	depth = 0
-	for i := end; i < len(line); i++ {
-		if line[i] == '(' {
-			depth++
-		} else if line[i] == ')' {
-			if depth == 0 {
-				return true
-			}
-			depth--
-		}
-	}
-	return false
-}
-
-func insideQuote(line string, index int) bool {
-	prefix := line[:index]
-	return strings.Count(prefix, "«") > strings.Count(prefix, "»")
-}
-
-func (s *refScanner) decisionSlug(slug string) {
-	if !s.slugs[slug] {
-		s.add(1, "нет записи "+slug)
-	}
 }
 
 func (s *refScanner) sections() {
@@ -1353,34 +1171,18 @@ func (s *refScanner) scan(path string) {
 			continue
 		}
 		s.number, s.line = i+1, line
-		s.decisions()
 		s.sections()
 		s.files()
 		s.numbering()
 	}
 }
 
-func findTextRefs(corpus textCorpus, journal string) []textRefFinding {
-	return findTextRefsWithSkills(corpus, journal, nil)
+func findTextRefs(corpus textCorpus) []textRefFinding {
+	return findTextRefsForPaths(corpus, nil, nil)
 }
 
-// findTextRefsWithSkills also treats names in skills as known skills: with
-// --outputs-under the corpus holds one project, not the codex's skills.
-func findTextRefsWithSkills(corpus textCorpus, journal string, skills map[string]bool) []textRefFinding {
-	return findTextRefsWithExcluded(corpus, journal, skills, nil)
-}
-
-func findTextRefsWithExcluded(corpus textCorpus, journal string, skills map[string]bool, external map[string]bool) []textRefFinding {
-	return findTextRefsForPaths(corpus, journal, skills, external, nil)
-}
-
-func findTextRefsForPaths(corpus textCorpus, journal string, skills map[string]bool, external, paths map[string]bool) []textRefFinding {
-	s := refScanner{corpus: corpus, external: external, slugs: map[string]bool{}, skills: skills}
-	journalData, hasJournal := corpus[journal]
-	s.hasJournal = hasJournal
-	for _, m := range decisionHead.FindAllStringSubmatch(string(journalData), -1) {
-		s.slugs[m[1]] = true
-	}
+func findTextRefsForPaths(corpus textCorpus, external, paths map[string]bool) []textRefFinding {
+	s := refScanner{corpus: corpus, external: external}
 	for _, path := range slices.Sorted(maps.Keys(corpus)) {
 		if paths != nil && !paths[path] {
 			continue

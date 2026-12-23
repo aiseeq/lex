@@ -229,37 +229,6 @@ func TestSkillHeaderWithListItemGetsNoFieldsWarning(t *testing.T) {
 	}
 }
 
-func TestDecisionManifestItemsAreExcludedFromUnmarkedCount(t *testing.T) {
-	root := t.TempDir()
-	codex := filepath.Join(root, "codex")
-	decisionOutput := filepath.Join(root, "decisions.md")
-	otherOutput := filepath.Join(root, "other.md")
-	if err := importData(codex, decisionOutput, "decisions.md", []byte("- decision item\n"), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := importData(codex, otherOutput, "other.md", []byte("- instruction item\n"), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := Build(codex, false); err != nil {
-		t.Fatal(err)
-	}
-	warnings, err := CheckWithWarnings(codex, CheckOptions{Decisions: decisionOutput})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.HasSuffix(RuleWarningSummary(warnings), "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") == false {
-		t.Fatalf("summary = %q, warnings = %v", RuleWarningSummary(warnings), warnings)
-	}
-	if countWarningsContaining(warnings, itemHasNoFieldsWarning) != 1 {
-		t.Fatalf("unmarked warnings = %v", warnings)
-	}
-	for _, warning := range warnings {
-		if strings.Contains(warning, filepath.Join(codex, "frag", "decisions")) && strings.HasSuffix(warning, itemHasNoFieldsWarning) {
-			t.Fatalf("decision item printed as unmarked: %v", warnings)
-		}
-	}
-}
-
 func TestRuleTypedListItemIsNotUnmarked(t *testing.T) {
 	codex, _, rule := ruleBasisFixture(t, "- Правило пунктом.\n", "цель: ", "основание: ", "снять_когда: ")
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
@@ -615,25 +584,21 @@ func TestImportRefreshPreservesFragmentKind(t *testing.T) {
 	}
 }
 
-func decisionAndOtherCodex(t *testing.T, root string) (codex, decisionOutput, otherOutput string) {
+func oneItemCodex(t *testing.T, root string) (string, string) {
 	t.Helper()
-	codex = filepath.Join(root, "codex")
-	decisionOutput = filepath.Join(root, "decisions.md")
-	otherOutput = filepath.Join(root, "other.md")
-	if err := importData(codex, decisionOutput, "decisions.md", []byte("- decision item\n"), false); err != nil {
-		t.Fatal(err)
-	}
+	codex := filepath.Join(root, "codex")
+	otherOutput := filepath.Join(root, "other.md")
 	if err := importData(codex, otherOutput, "other.md", []byte("- instruction item\n"), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
 		t.Fatal(err)
 	}
-	return codex, decisionOutput, otherOutput
+	return codex, otherOutput
 }
 
 func TestBrokenToolsJSONKeepsDiskCheckAndItemCount(t *testing.T) {
-	codex, _, otherOutput := decisionAndOtherCodex(t, t.TempDir())
+	codex, otherOutput := oneItemCodex(t, t.TempDir())
 	mustWrite(t, filepath.Join(codex, "tools.json"), []byte(`{"text_refs":{"exceptions":[{"path":"/abs","kind":1,"contains":"x","reason":"y"}]}}`))
 	mustWrite(t, otherOutput, []byte("- instruction item, edited by hand\n"))
 	warnings, err := CheckWithWarnings(codex, CheckOptions{})
@@ -641,116 +606,12 @@ func TestBrokenToolsJSONKeepsDiskCheckAndItemCount(t *testing.T) {
 		t.Fatalf("check error = %v, want the disk drift of other.md", err)
 	}
 	if got := RuleWarningSummary(warnings); !strings.HasSuffix(got, "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
-		t.Fatalf("summary = %q, want the instruction item counted and the journal (default path) left out", got)
-	}
-}
-
-func TestDecisionJournalNamedThroughSymlinkIsExcluded(t *testing.T) {
-	base := t.TempDir()
-	real := filepath.Join(base, "real")
-	if err := os.MkdirAll(real, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	codex, _, _ := decisionAndOtherCodex(t, real)
-	alias := filepath.Join(base, "alias")
-	if err := os.Symlink(real, alias); err != nil {
-		t.Fatal(err)
-	}
-	warnings, err := CheckWithWarnings(codex, CheckOptions{Decisions: filepath.Join(alias, "decisions.md")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := RuleWarningSummary(warnings); !strings.HasSuffix(got, "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
-		t.Fatalf("summary = %q, warnings = %v", got, warnings)
-	}
-}
-
-func TestDecisionJournalSettingsDefaultAndOutputsUnder(t *testing.T) {
-	t.Run("configured path", func(t *testing.T) {
-		codex, _, _ := decisionAndOtherCodex(t, t.TempDir())
-		journal := filepath.Join(codex, "journal.md")
-		if err := importData(codex, journal, "journal.md", []byte("- configured decision\n"), false); err != nil {
-			t.Fatal(err)
-		}
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		mustWrite(t, filepath.Join(codex, "tools.json"), []byte(`{"text_refs":{"decisions":"journal.md"}}`))
-		warnings, err := CheckWithWarnings(codex, CheckOptions{})
-		if err != nil || strings.Contains(strings.Join(warnings, "\n"), filepath.Join(codex, "frag", "journal.md")) {
-			t.Fatalf("configured journal check: summary=%q warnings=%v err=%v", RuleWarningSummary(warnings), warnings, err)
-		}
-	})
-	t.Run("default path and outputs-under", func(t *testing.T) {
-		codex, _, _ := decisionAndOtherCodex(t, t.TempDir())
-		warnings, err := CheckWithWarnings(codex, CheckOptions{})
-		if err != nil || !strings.HasSuffix(RuleWarningSummary(warnings), "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
-			t.Fatalf("default journal check: warnings=%v err=%v", warnings, err)
-		}
-		warnings, err = CheckWithWarnings(codex, CheckOptions{OutputsUnder: filepath.Dir(codex)})
-		if err != nil || !strings.HasSuffix(RuleWarningSummary(warnings), "пунктов без полей: 1; цель пересказывает пункт: 0; ссылок по положению: 0; битых ссылок в основании: 0; постоянных правил: 0, из них без причины: 0, с общей причиной: 0; «не снимается, пока»: 0; пустых фрагментов: 0; пустых разделителей: 0") {
-			t.Fatalf("outputs-under default journal check: warnings=%v err=%v", warnings, err)
-		}
-	})
-}
-
-func TestStagedDecisionJournalUsesIndexedToolsJSON(t *testing.T) {
-	repo, codex, git := stagedRepo(t)
-	for _, item := range []struct{ name, body string }{
-		{"decisions.md", "- indexed journal item\n"},
-		{"journal.md", "- disk journal item\n"},
-	} {
-		if err := importData(codex, filepath.Join(codex, item.name), item.name, []byte(item.body), false); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := Build(codex, false); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(codex, "tools.json"), []byte(`{"text_refs":{"decisions":"journal.md"}}`))
-	if err := git("add", "-A"); err != nil {
-		t.Fatal(err)
-	}
-	if err := git("commit", "-q", "-m", "add synthetic journals"); err != nil {
-		t.Fatal(err)
-	}
-	if err := importData(codex, filepath.Join(codex, "decisions.md"), "decisions.md", []byte("- indexed journal revised\n"), true); err != nil {
-		t.Fatal(err)
-	}
-	if err := importData(codex, filepath.Join(codex, "journal.md"), "journal.md", []byte("- disk journal item one revised\n- disk journal item two\n"), true); err != nil {
-		t.Fatal(err)
-	}
-	if err := BuildWithOptions(codex, BuildOptions{Force: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := git("add", "-A"); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(codex, "tools.json"), []byte(`{"text_refs":{"decisions":"decisions.md"}}`))
-	if err := git("add", filepath.Join("cx", "tools.json")); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(codex, "tools.json"), []byte(`{"text_refs":{"decisions":"journal.md"}}`))
-	oldwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(repo); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(oldwd)
-	var warnings []string
-	warnings, err = CheckWithWarnings(codex, CheckOptions{Staged: true})
-	if err != nil {
-		t.Fatalf("staged check in %s: warnings=%v err=%v", repo, warnings, err)
-	}
-	if summary := RuleWarningSummary(warnings); !strings.Contains(summary, "пунктов без полей: 2") {
-		t.Fatalf("staged summary = %q, want two items from the journal named in indexed tools.json", summary)
+		t.Fatalf("summary = %q, want the instruction item counted", got)
 	}
 }
 
 func TestStagedCheckOutsideGitReportsOneError(t *testing.T) {
-	codex, _, _ := decisionAndOtherCodex(t, t.TempDir())
+	codex, _ := oneItemCodex(t, t.TempDir())
 	oldwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

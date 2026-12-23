@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -161,38 +160,6 @@ func TestNonRuleKindIsNotCountedAsPermanent(t *testing.T) {
 		t.Fatalf("a fragment with вид is checked as a permanent rule: %v", warnings)
 	}
 	if got := RuleWarningSummary(warnings); !strings.Contains(got, "; постоянных правил: 0, из них без причины: 0,") {
-		t.Fatalf("summary = %q", got)
-	}
-}
-
-func TestBlankSeparatorInDecisionJournalIsWarned(t *testing.T) {
-	root := t.TempDir()
-	codex := filepath.Join(root, "codex")
-	decisionOutput := filepath.Join(root, "decisions.md")
-	if err := importData(codex, decisionOutput, "decisions.md", []byte("- решение о поливе\n"), false); err != nil {
-		t.Fatal(err)
-	}
-	m, err := readManifest(manifestOf(t, codex, "decisions.md"))
-	if err != nil || len(m.parts) != 1 {
-		t.Fatalf("manifest parts = %v, err = %v", m.parts, err)
-	}
-	frag := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
-	raw, err := os.ReadFile(frag)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, frag, append(bytes.Clone(fragmentHeader(raw)), '\n'))
-	if err := BuildWithOptions(codex, BuildOptions{Force: true}); err != nil {
-		t.Fatal(err)
-	}
-	warnings, err := CheckWithWarnings(codex, CheckOptions{Decisions: decisionOutput})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := countWarningsContaining(warnings, frag+blankSeparatorWarning); got != 1 {
-		t.Fatalf("blank separator warnings in the journal = %d, want 1; warnings = %v", got, warnings)
-	}
-	if got := RuleWarningSummary(warnings); !strings.HasSuffix(got, "; пустых фрагментов: 0; пустых разделителей: 1") {
 		t.Fatalf("summary = %q", got)
 	}
 }

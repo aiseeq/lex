@@ -181,7 +181,7 @@ func numberingFindings(path, body string) []textRefFinding {
 }
 
 func numberingFindingsFromCorpus(corpus textCorpus, path string) []textRefFinding {
-	findings := findTextRefs(corpus, filepath.Join(filepath.Dir(path), "decisions.md"))
+	findings := findTextRefs(corpus)
 	return withoutOrphanSkillFindings(findings)
 }
 

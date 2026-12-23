@@ -418,7 +418,7 @@ func TestGuideFlagsExist(t *testing.T) {
 			args = []string{"check", "--codex", "codex", flag}
 		case "--drop":
 			args = []string{"code-debt", "--codex", "codex", flag, "target"}
-		case "--decisions", "--outputs-under", "--tree", "--report":
+		case "--outputs-under", "--tree", "--report":
 			args = append(args, "path")
 		}
 		if _, err := parseArguments(args); err != nil {
@@ -965,7 +965,7 @@ func TestCheckRolesCLIReportAndFlagConflicts(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"check", "--codex", codex, "--roles", "--unmarked"},
-		{"check", "--codex", codex, "--roles", "--decisions", "journal.json"},
+		{"check", "--codex", codex, "--roles", "--refs-only"},
 	} {
 		err := run(args)
 		if err == nil || exitCode(err) != 2 || !strings.Contains(err.Error(), "cannot be combined") {

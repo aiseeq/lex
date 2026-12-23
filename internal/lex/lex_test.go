@@ -4323,6 +4323,49 @@ func TestStagedChecksOnlyCommittedOutputs(t *testing.T) {
 	}
 }
 
+func TestStagedCheckUsesIndexedTextRefSettingsAndChecksOutputs(t *testing.T) {
+	repo, codex, git := stagedRepo(t)
+	frag := fragmentOf(t, codex, "a.md")
+	raw, err := os.ReadFile(frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, frag, append(raw, []byte("\nchanged only in the staged fragment\n")...))
+	fragRel, err := filepath.Rel(repo, frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := git("add", fragRel); err != nil {
+		t.Fatal(err)
+	}
+
+	tools := filepath.Join(codex, "tools.json")
+	mustWrite(t, tools, []byte(`{"text_refs":{"exceptions":[{"path":"/absolute/path.md","kind":2,"contains":"unused"}]}}`))
+	toolsRel, err := filepath.Rel(repo, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := git("add", toolsRel); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, tools, []byte(`{"text_refs":{"exceptions":[]}}`))
+
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(repo); err != nil {
+		t.Fatal(err)
+	}
+	_, checkErr := CheckWithWarnings(codex, CheckOptions{Staged: true})
+	if err := os.Chdir(old); err != nil {
+		t.Fatal(err)
+	}
+	if checkErr == nil || !strings.Contains(checkErr.Error(), "text_refs exception path must be relative") || !strings.Contains(checkErr.Error(), "built output differs") {
+		t.Fatalf("staged check must report indexed tools.json and output mismatch, got %v", checkErr)
+	}
+}
+
 // Ревью: переименование, путь через симлинк, чтение фрагментов из индекса, чужая незакоммиченная
 // работа в кодексе, вложенный репозиторий.
 func stagedRepo(t *testing.T) (repo, codex string, git func(...string) error) {

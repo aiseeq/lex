@@ -4456,7 +4456,6 @@ type CheckOptions struct {
 	OutputsUnder string
 	Tree         string
 	RefsOnly     bool
-	Decisions    string
 	stagedPaths  *stagedPaths
 }
 
@@ -4480,19 +4479,19 @@ func CheckWithWarnings(codex string, options CheckOptions) ([]string, error) {
 	var warnings []string
 	var checkErr error
 	if !options.RefsOnly {
-		journal, journalErr := (&corpusReader{}).decisionPathForCheck(codex, options.Decisions, options.stagedPaths)
+		_, settingsErr := (&corpusReader{staged: options.stagedPaths}).textRefSettings(codex)
 		switch {
 		case options.Staged:
-			warnings, checkErr = checkStaged(codex, journal, options.stagedPaths)
+			warnings, checkErr = checkStaged(codex, options.stagedPaths)
 		case options.OutputsUnder != "":
 			// An empty scope must stay silent about tools.json; checkTextRefs names a broken one when the scope has outputs.
-			journalErr = nil
-			warnings, checkErr = checkDiskUnder(codex, options.OutputsUnder, options.Tree, journal)
+			settingsErr = nil
+			warnings, checkErr = checkDiskUnder(codex, options.OutputsUnder, options.Tree)
 		default:
-			warnings, checkErr = checkDisk(codex, journal)
+			warnings, checkErr = checkDisk(codex)
 		}
-		// A broken tools.json is named after the other problems: they were checked with the journal from --decisions or the default path.
-		checkErr = errors.Join(checkErr, journalErr)
+		// A broken tools.json is reported after the other disk findings.
+		checkErr = errors.Join(checkErr, settingsErr)
 		if checkErr != nil {
 			return warnings, checkErr
 		}
@@ -4621,7 +4620,7 @@ type selectedManifestUnder struct {
 	links  []outputLink
 }
 
-func checkDiskUnder(codex, under, tree, decisionPath string) ([]string, error) {
+func checkDiskUnder(codex, under, tree string) ([]string, error) {
 	abs, err := filepath.Abs(under)
 	if err != nil {
 		return nil, fmt.Errorf("%s: resolve output path: %w", under, err)
@@ -4647,7 +4646,7 @@ func checkDiskUnder(codex, under, tree, decisionPath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return checkSelectedOutputs(codex, tree, codexInMain, selected, warnings, problems, catalog, decisionPath)
+	return checkSelectedOutputs(codex, tree, codexInMain, selected, warnings, problems, catalog)
 }
 
 // codexInMainTree reports a codex under the checked main tree and outside the --tree copy: lex absorb then changes the main tree's fragments.
@@ -4719,7 +4718,7 @@ func selectManifestsUnder(catalog *manifestCatalog, underText, under, tree strin
 	return selected, warnings, problems, nil
 }
 
-func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*selectedManifestUnder, warnings, problems []string, catalog *manifestCatalog, decisionPath string) ([]string, error) {
+func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*selectedManifestUnder, warnings, problems []string, catalog *manifestCatalog) ([]string, error) {
 	hasOutput := false
 	for _, entry := range selected {
 		hasOutput = hasOutput || entry.output
@@ -4752,7 +4751,7 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 			}
 			return b, err
 		}
-		body, missing, draftWarnings := checkedManifestBody(codex, entry.path, entry.m, referenced, read, purposeEnabled, decisionPath, codeCache)
+		body, missing, draftWarnings := checkedManifestBody(codex, entry.path, entry.m, referenced, read, purposeEnabled, codeCache)
 		warnings = append(warnings, draftWarnings...)
 		problems = append(problems, missing...)
 		if len(missing) > 0 {
@@ -4795,7 +4794,7 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 }
 
 // checkDisk - сверка собранных файлов на диске со всем кодексом.
-func checkDisk(codex, decisionPath string) ([]string, error) {
+func checkDisk(codex string) ([]string, error) {
 	checker, err := loadToolChecker(codex)
 	if err != nil {
 		return nil, err
@@ -4819,7 +4818,7 @@ func checkDisk(codex, decisionPath string) ([]string, error) {
 			continue
 		}
 		problems = append(problems, diskLinkProblems(m.links, false)...)
-		body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, readCodexFile, purposeEnabled, decisionPath, codeCache)
+		body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, readCodexFile, purposeEnabled, codeCache)
 		warnings = append(warnings, draftWarnings...)
 		problems = append(problems, missing...)
 		if len(missing) > 0 {
@@ -4872,7 +4871,7 @@ func checkDisk(codex, decisionPath string) ([]string, error) {
 // Собранный файл проверяется, если в коммите он сам, его манифест или любой его фрагмент; фрагменты и манифест
 // читаются из индекса, так что незакоммиченная работа другой сессии (диск) чужой коммит не останавливает,
 // а закоммиченный собранный файл совпадает с закоммиченными фрагментами.
-func checkStaged(codex, decisionPath string, commit *stagedPaths) ([]string, error) {
+func checkStaged(codex string, commit *stagedPaths) ([]string, error) {
 	checker, err := loadToolChecker(codex)
 	if err != nil {
 		return nil, err
@@ -4916,7 +4915,7 @@ func checkStaged(codex, decisionPath string, commit *stagedPaths) ([]string, err
 	codeCache := codeTargetCache{}
 	var warnings, problems []string
 	for _, path := range paths {
-		w, p, err := checkStagedManifest(commit, codex, path, referenced, checker, catalog, decisionPath, codeCache)
+		w, p, err := checkStagedManifest(commit, codex, path, referenced, checker, catalog, codeCache)
 		if err != nil {
 			return nil, err
 		}
@@ -4941,7 +4940,7 @@ func stagedManifestTouched(commit *stagedPaths, codex, path string, m manifest, 
 
 // checkStagedManifest - проверка одного манифеста коммита; части каждого читаемого манифеста индекса
 // помечаются в referenced: манифест, удалённый в коммите, сюда не попадает, и его фрагменты станут сиротами.
-func checkStagedManifest(commit *stagedPaths, codex, path string, referenced map[string]bool, checker *toolChecker, catalog *manifestCatalog, decisionPath string, codeCache codeTargetCache) (warnings, problems []string, err error) {
+func checkStagedManifest(commit *stagedPaths, codex, path string, referenced map[string]bool, checker *toolChecker, catalog *manifestCatalog, codeCache codeTargetCache) (warnings, problems []string, err error) {
 	raw, rerr := commit.read(path)
 	if rerr != nil {
 		if commit.has(path) {
@@ -4991,7 +4990,7 @@ func checkStagedManifest(commit *stagedPaths, codex, path string, referenced map
 		}
 		return b, err
 	}
-	body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, read, checker.purpose, decisionPath, codeCache)
+	body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, read, checker.purpose, codeCache)
 	warnings = append(warnings, draftWarnings...)
 	problems = append(problems, missing...)
 	if len(missing) == 0 {
@@ -5294,7 +5293,7 @@ func stagedDiskMissingFragments(commit *stagedPaths, paths, ids []string, manife
 	return missing
 }
 
-func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[string]bool, read func(string) ([]byte, error), purposeEnabled bool, decisionPath string, codeCache codeTargetCache) ([]byte, []string, []string) {
+func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[string]bool, read func(string) ([]byte, error), purposeEnabled bool, codeCache codeTargetCache) ([]byte, []string, []string) {
 	purposeEnabled = purposeEnabled && !m.purposeOff
 	var body []byte
 	var problems, warnings []string
@@ -5330,7 +5329,7 @@ func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[
 			problems = append(problems, path+": "+err.Error())
 			continue
 		}
-		if !sameCleanPath(m.out, decisionPath) && fragmentHasNoFields(raw, part) {
+		if fragmentHasNoFields(raw, part) {
 			warnings = append(warnings, path+itemHasNoFieldsWarning)
 		}
 		part, warning, err := renderPurpose(path, raw, part, purposeEnabled)
@@ -6865,28 +6864,6 @@ func conflictingRuleKindProblem(path string, raw []byte) string {
 		return fmt.Sprintf("%s: fragment header cannot combine тип: правило and a headings-only body", path)
 	}
 	return ""
-}
-
-func sameCleanPath(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	resolvedA, errA := resolvedPath(a)
-	resolvedB, errB := resolvedPath(b)
-	return errA == nil && errB == nil && resolvedA == resolvedB
-}
-
-// resolvedPath is the absolute path with symlinks resolved, so the journal named through a link is still the journal;
-// a path that does not exist yet stays absolute.
-func resolvedPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("resolve %s: %w", path, err)
-	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		return real, nil
-	}
-	return abs, nil
 }
 
 // Rule field and text warnings of lex check, as they follow the fragment path.

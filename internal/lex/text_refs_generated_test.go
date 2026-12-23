@@ -23,7 +23,7 @@ func TestNumberingCheckedInGeneratedFile(t *testing.T) {
 				text = header + text
 			}
 			path := filepath.Join(t.TempDir(), "SKILL.md")
-			findings := withoutOrphanSkillFindings(findTextRefs(textCorpus{path: []byte(text)}, filepath.Join(t.TempDir(), "decisions.md")))
+			findings := withoutOrphanSkillFindings(findTextRefs(textCorpus{path: []byte(text)}))
 			for _, finding := range findings {
 				if finding.kind == 4 && strings.Contains(finding.missing, tc.want) {
 					return

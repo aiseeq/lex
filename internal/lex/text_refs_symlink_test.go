@@ -27,7 +27,7 @@ func TestRefThroughSymlinkChecksCorpusFile(t *testing.T) {
 		target: []byte("# Бюджет\n"),
 		source: []byte("Ссылка: раздел «Деньги» в `~/link/guide.md`.\nСсылка: раздел «Бюджет» в `" + filepath.Join(home, "link", "guide.md") + "`.\n"),
 	}
-	findings := findTextRefs(corpus, filepath.Join(home, "decisions.md"))
+	findings := findTextRefs(corpus)
 	var missing []string
 	for _, finding := range findings {
 		if finding.kind == 2 {

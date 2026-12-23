@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-func onlyOrphanFindings(corpus textCorpus, journal string) []textRefFinding {
+func onlyOrphanFindings(corpus textCorpus) []textRefFinding {
 	var found []textRefFinding
-	for _, finding := range findTextRefs(corpus, journal) {
+	for _, finding := range findTextRefs(corpus) {
 		if finding.kind == 5 {
 			found = append(found, finding)
 		}
@@ -23,18 +23,17 @@ func TestOrphanSkillFileWarns(t *testing.T) {
 	skillFile := filepath.Join(skill, "SKILL.md")
 	a := filepath.Join(skill, "a.md")
 	b := filepath.Join(skill, "b.md")
-	journal := filepath.Join(root, "decisions.md")
 	corpus := textCorpus{
 		skillFile: []byte("# Инструкция\nСм. a.md\n"),
 		a:         []byte("# А\n"),
 		b:         []byte("\n# Б\nТекст\n"),
 	}
-	findings := onlyOrphanFindings(corpus, journal)
+	findings := onlyOrphanFindings(corpus)
 	if len(findings) != 1 || findings[0].path != b || findings[0].line != 2 || findings[0].text != "# Б" || !strings.Contains(findings[0].missing, "sample") {
 		t.Fatalf("ожидалась только находка о b.md с заголовком и строкой 2: %v", findings)
 	}
 	corpus[skillFile] = []byte("# Инструкция\n")
-	findings = onlyOrphanFindings(corpus, journal)
+	findings = onlyOrphanFindings(corpus)
 	if len(findings) != 2 {
 		t.Fatalf("после удаления ссылки должны находиться a.md и b.md: %v", findings)
 	}
@@ -51,7 +50,7 @@ func TestOrphanSkillFileWarns(t *testing.T) {
 		t.Run(check.name, func(t *testing.T) {
 			c := textCorpus{skillFile: []byte("# Инструкция\n"), a: []byte("# А\n"), b: []byte("# Б\n")}
 			check.add(c)
-			found := onlyOrphanFindings(c, journal)
+			found := onlyOrphanFindings(c)
 			if len(found) == 2 {
 				for _, item := range found {
 					if item.path == a {
@@ -71,18 +70,17 @@ func TestReferencedSkillFileDoesNotWarn(t *testing.T) {
 	neighbor := filepath.Join(skill, "notes.md")
 	a := filepath.Join(skill, "a.md")
 	nested := filepath.Join(skill, "folder", "nested.md")
-	journal := filepath.Join(root, "decisions.md")
 	corpus := textCorpus{
 		skillFile: []byte("# Инструкция\na.md notes.md\n"),
 		neighbor:  []byte("folder/nested.md\n"),
 		a:         []byte("# А\n"),
 		nested:    []byte("# Вложенный\n"),
 	}
-	if findings := onlyOrphanFindings(corpus, journal); len(findings) != 0 {
+	if findings := onlyOrphanFindings(corpus); len(findings) != 0 {
 		t.Fatalf("ссылки из SKILL.md и соседнего файла должны учитываться: %v", findings)
 	}
 	noSkill := filepath.Join(root, "skills", "without-instruction", "loose.md")
-	if findings := onlyOrphanFindings(textCorpus{noSkill: []byte("# Без инструкции\n")}, journal); len(findings) != 0 {
+	if findings := onlyOrphanFindings(textCorpus{noSkill: []byte("# Без инструкции\n")}); len(findings) != 0 {
 		t.Fatalf("файл без SKILL.md в корпусе не относится к скиллу: %v", findings)
 	}
 }
@@ -92,7 +90,7 @@ func TestOrphanSkillFileExceptionApplies(t *testing.T) {
 	skillFile := filepath.Join(root, "skills", "sample", "SKILL.md")
 	orphan := filepath.Join(root, "skills", "sample", "loose.md")
 	corpus := textCorpus{skillFile: []byte("# Инструкция\n"), orphan: []byte("# Особый заголовок\n")}
-	findings := findTextRefs(corpus, filepath.Join(root, "decisions.md"))
+	findings := findTextRefs(corpus)
 	exception := textRefException{Path: "skills/sample/loose.md", Kind: 5, Contains: "# Особый заголовок", Reason: "Сохранён намеренно."}
 	filtered, unused := applyTextRefExceptions(corpus, findings, []textRefException{exception}, root)
 	for _, finding := range filtered {
@@ -107,7 +105,6 @@ func TestOrphanSkillFileExceptionApplies(t *testing.T) {
 
 func TestOrphanSkillFileBoundaries(t *testing.T) {
 	root := t.TempDir()
-	journal := filepath.Join(root, "decisions.md")
 	skill := filepath.Join(root, "skills", "sample")
 	skillFile := filepath.Join(skill, "SKILL.md")
 	a := filepath.Join(skill, "a.md")
@@ -125,7 +122,7 @@ func TestOrphanSkillFileBoundaries(t *testing.T) {
 		filepath.Join(notSkill, "orphan.md"): []byte("# Сирота\n"),
 	}
 	byPath := map[string]textRefFinding{}
-	for _, finding := range onlyOrphanFindings(corpus, journal) {
+	for _, finding := range onlyOrphanFindings(corpus) {
 		byPath[finding.path] = finding
 	}
 	if finding, ok := byPath[a]; !ok || finding.line != 1 || finding.text != "# Первый" {
@@ -156,7 +153,7 @@ func TestOrphanSkillFileNamesInsideLongerNames(t *testing.T) {
 		filepath.Join(skill, "notes.md"):    []byte("# Заметки\n"),
 		filepath.Join(skill, "my notes.md"): []byte("# Мои заметки\n"),
 	}
-	if findings := onlyOrphanFindings(corpus, filepath.Join(root, "decisions.md")); len(findings) != 0 {
+	if findings := onlyOrphanFindings(corpus); len(findings) != 0 {
 		t.Fatalf("каждое имя, начатое с другого имени, упомянуто само и упоминает короткое: %v", findings)
 	}
 }
@@ -169,7 +166,7 @@ func TestOrphanSkillFileHeadingSkipsCodeBlock(t *testing.T) {
 		filepath.Join(skill, "SKILL.md"): []byte("# Инструкция\n"),
 		lost:                             []byte("```sh\n# install\n```\n# Потерянный\n"),
 	}
-	findings := onlyOrphanFindings(corpus, filepath.Join(root, "decisions.md"))
+	findings := onlyOrphanFindings(corpus)
 	if len(findings) != 1 || findings[0].line != 4 || findings[0].text != "# Потерянный" {
 		t.Fatalf("строка находки — первый заголовок вне блока кода: %v", findings)
 	}
@@ -190,7 +187,7 @@ func TestOrphanSkillFileLineWithoutHeadingAndCharactersBeforeName(t *testing.T) 
 		under:                            []byte("# Подчёркивание\n"),
 	}
 	byPath := map[string]textRefFinding{}
-	for _, finding := range onlyOrphanFindings(corpus, filepath.Join(root, "decisions.md")) {
+	for _, finding := range onlyOrphanFindings(corpus) {
 		byPath[finding.path] = finding
 	}
 	if finding, ok := byPath[plain]; !ok || finding.line != 1 || finding.text != "просто текст" {
@@ -206,7 +203,7 @@ func TestOrphanSkillFileLineWithoutHeadingAndCharactersBeforeName(t *testing.T) 
 		t.Errorf("подчёркивание перед именем — не упоминание: %v", byPath)
 	}
 	exception := textRefException{Path: "skills/sample/plain.md", Kind: 5, Contains: "просто текст", Reason: "Сохранён намеренно."}
-	filtered, unused := applyTextRefExceptions(corpus, onlyOrphanFindings(corpus, filepath.Join(root, "decisions.md")), []textRefException{exception}, root)
+	filtered, unused := applyTextRefExceptions(corpus, onlyOrphanFindings(corpus), []textRefException{exception}, root)
 	for _, finding := range filtered {
 		if finding.path == plain {
 			t.Errorf("исключение по первой строке не погасило находку: %v", filtered)

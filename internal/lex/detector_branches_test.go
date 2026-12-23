@@ -73,42 +73,31 @@ func TestUserQuoteDetectorBranches(t *testing.T) {
 }
 
 func TestTextReferenceDetectorBranches(t *testing.T) {
-	journal := filepath.Join(t.TempDir(), "decisions.md")
 	tests := []struct {
 		name      string
 		path      string
 		text      string
-		journal   string
 		wantKind  int
 		wantText  string
 		wantCount int
 	}{
-		{"b20_dismissed_snat", "source.md", "Снят `sample-entry-snat`", "## sample-entry-kept\n", 1, "sample-entry-snat", 1},
-		{"b21_context_zapis", "source.md", "Записан `sample-entry-zapis`", "## sample-entry-kept\n", 1, "sample-entry-zapis", 1},
-		{"b22_more_below", "source.md", "подробнее ниже", "", 2, "нет раздела ниже", 1},
-		{"b23_quoted_item", "source.md", "пункт «первый ящик»", "", 2, "первый ящик", 1},
-		{"b24_quoted_rule", "source.md", "правило «полив вечером»", "", 2, "полив вечером", 1},
-		{"b25_historical_removal_window", "source.md", "Снимает со списка хранения старый садовый вариант, который больше не применяют, правило «сухой погреб»", "", 0, "", 0},
-		{"b26_historical_status_uprazdn", "source.md", "Правило «порядок ящиков» упразднено", "", 0, "", 0},
-		{"b27_historical_status_otmen", "source.md", "Правило «порядок грядок» отменено", "", 0, "", 0},
-		{"b29_markdown_anchor", "source.md", "[сводка](missing.md#итоги)", "", 3, "нет файла", 1},
-		{"b30_list_parenthesis", "source.md", "1) Первый ящик\n3) Третий ящик", "", 4, "ожидался пункт 2", 1},
-		{"b31_heading_level_four", "source.md", "#### 1. Первый раздел\n#### 3. Третий раздел", "", 4, "ожидался раздел 2", 1},
-		{"b32_step_conjunction", "source.md", "Шаги 1 и 3 по саду", "", 4, "нет шага 3", 1},
-		{"b33_step_en_dash", "source.md", "Шаги 1–3 по складу", "", 4, "нет шага 2", 1},
-		{"b34_file_nearby", "source.md", "`sample-entry-note.md` рядом", "", 3, "нет файла", 1},
-		{"b35_decisions_without_extension", "source.md", "decisions sample-entry-absent", "## sample-entry-kept\n", 1, "sample-entry-absent", 1},
-		{"b36_decision_list_comma", "source.md", "decisions.md sample-entry-kept, sample-entry-absent", "## sample-entry-kept\n", 1, "sample-entry-absent", 1},
-		{"b37_no_ceiling_without_colon", "source.md", "не потолок `sample-entry-absent`", "## sample-entry-kept\n", 1, "sample-entry-absent", 1},
+		{"b22_more_below", "source.md", "подробнее ниже", 2, "нет раздела ниже", 1},
+		{"b23_quoted_item", "source.md", "пункт «первый ящик»", 2, "первый ящик", 1},
+		{"b24_quoted_rule", "source.md", "правило «полив вечером»", 2, "полив вечером", 1},
+		{"b25_historical_removal_window", "source.md", "Снимает со списка хранения старый садовый вариант, который больше не применяют, правило «сухой погреб»", 0, "", 0},
+		{"b26_historical_status_uprazdn", "source.md", "Правило «порядок ящиков» упразднено", 0, "", 0},
+		{"b27_historical_status_otmen", "source.md", "Правило «порядок грядок» отменено", 0, "", 0},
+		{"b29_markdown_anchor", "source.md", "[сводка](missing.md#итоги)", 3, "нет файла", 1},
+		{"b30_list_parenthesis", "source.md", "1) Первый ящик\n3) Третий ящик", 4, "ожидался пункт 2", 1},
+		{"b31_heading_level_four", "source.md", "#### 1. Первый раздел\n#### 3. Третий раздел", 4, "ожидался раздел 2", 1},
+		{"b32_step_conjunction", "source.md", "Шаги 1 и 3 по саду", 4, "нет шага 3", 1},
+		{"b33_step_en_dash", "source.md", "Шаги 1–3 по складу", 4, "нет шага 2", 1},
+		{"b34_file_nearby", "source.md", "`sample-entry-note.md` рядом", 3, "нет файла", 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			corpus := textCorpus{filepath.Join(t.TempDir(), tt.path): []byte(tt.text)}
-			journalPath := journal
-			if tt.journal != "" {
-				corpus[journalPath] = []byte(tt.journal)
-			}
-			findings := withoutOrphanSkillFindings(findTextRefs(corpus, journalPath))
+			findings := withoutOrphanSkillFindings(findTextRefs(corpus))
 			if tt.wantCount == 0 {
 				if len(findings) != 0 {
 					t.Fatalf("unexpected findings: %+v", findings)
@@ -130,7 +119,7 @@ func TestTextReferenceDetectorBranches(t *testing.T) {
 	t.Run("b25_historical_removal_window_long", func(t *testing.T) {
 		text := "Снимает " + strings.Repeat("садовый запас ", 5) + "правило «сухой погреб»"
 		path := filepath.Join(t.TempDir(), "source.md")
-		findings := withoutOrphanSkillFindings(findTextRefs(textCorpus{path: []byte(text)}, journal))
+		findings := withoutOrphanSkillFindings(findTextRefs(textCorpus{path: []byte(text)}))
 		if len(findings) != 0 {
 			t.Fatalf("historical removal was treated as a section reference: %+v", findings)
 		}
@@ -147,7 +136,7 @@ func TestTextReferenceDetectorBranches(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			text := "Снимает " + strings.Repeat("я", tc.span-1) + " правило «сухой погреб»"
 			path := filepath.Join(t.TempDir(), "source.md")
-			findings := withoutOrphanSkillFindings(findTextRefs(textCorpus{path: []byte(text)}, journal))
+			findings := withoutOrphanSkillFindings(findTextRefs(textCorpus{path: []byte(text)}))
 			if len(findings) != tc.found {
 				t.Fatalf("%d characters between «Снимает» and «правило»: findings %+v, want %d", tc.span, findings, tc.found)
 			}
@@ -162,7 +151,7 @@ func TestTextReferenceDetectorBranches(t *testing.T) {
 			source: []byte("Регистр из раздела «Нет такого»\n"),
 			skill:  []byte("## Полив\n"),
 		}
-		findings := withoutOrphanSkillFindings(findTextRefs(corpus, journal))
+		findings := withoutOrphanSkillFindings(findTextRefs(corpus))
 		if len(findings) != 1 || findings[0].kind != 2 || !strings.Contains(findings[0].missing, "Нет такого") {
 			t.Fatalf("missing register section finding: %+v", findings)
 		}
@@ -176,7 +165,7 @@ func TestTextReferenceDetectorBranches(t *testing.T) {
 			source: []byte("[сводка](sample-entry-summary.md#итоги)\n"),
 			target: []byte("Текст без заголовков.\n"),
 		}
-		findings := findTextRefs(corpus, journal)
+		findings := findTextRefs(corpus)
 		if len(findings) != 1 || findings[0].kind != 2 || !strings.Contains(findings[0].missing, "итоги") {
 			t.Fatalf("missing anchor finding: %+v", findings)
 		}
