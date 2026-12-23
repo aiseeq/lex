@@ -29,7 +29,7 @@ func newTreeOutputFixture(t *testing.T, codexInMain bool) treeOutputFixture {
 	if codexInMain {
 		fx.codex = filepath.Join(main, "codex")
 	}
-	if err := importData(fx.codex, fx.mainOutput, "guide.md", []byte("- one\n- two\n"), false); err != nil {
+	if err := importData(fx.codex, fx.mainOutput, "guide.md", []byte("- one\n- two\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(fx.codex, false); err != nil {

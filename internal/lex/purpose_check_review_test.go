@@ -21,7 +21,7 @@ func newPurposeCheckFixture(t *testing.T, staged bool, input string, goals ...st
 	repo := t.TempDir()
 	codex := filepath.Join(repo, "codex")
 	out := filepath.Join(repo, "out.md")
-	if err := importData(codex, out, "out.md", []byte(input), false); err != nil {
+	if err := importData(codex, out, "out.md", []byte(input)); err != nil {
 		t.Fatal(err)
 	}
 	mp := filepath.Join(codex, "manifest", "out.md.yaml")

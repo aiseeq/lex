@@ -48,43 +48,10 @@ func TestAbsorbDoesNotRemoveDraftSubstring(t *testing.T) {
 	}
 }
 
-func TestQuoteMoveEmptyBasisWithoutSpace(t *testing.T) {
-	quote := `(пользователь 03.02: «Укажи номер страницы»)`
-	root, codex, _ := quoteFixture(t, "Правило "+quote+".\n")
-	paths, err := filepath.Glob(filepath.Join(codex, "frag", "*", "*.md"))
-	if err != nil || len(paths) != 1 {
-		t.Fatalf("fragments = %v, err = %v", paths, err)
-	}
-	raw, err := os.ReadFile(paths[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, paths[0], bytes.Replace(raw, []byte("основание: \n"), []byte("основание:\n"), 1))
-	if err := QuotesToBasis(codex, QuotesToBasisOptions{Apply: true, Report: filepath.Join(root, "report.json")}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(paths[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(got, []byte("основание: "+quote+"\n")) || bytes.Count(got, []byte(quote)) != 1 {
-		t.Fatalf("fragment = %s", got)
-	}
-}
-
-func TestQuoteMoveFailsWithoutBasis(t *testing.T) {
-	body := []byte("Правило (пользователь 03.02: «Пример»).\n")
-	raw := append([]byte("---\nid: x\n---\n"), body...)
-	_, _, moved, _, err := transferUserQuotes(raw, body, "x")
-	if err == nil || !strings.Contains(err.Error(), "missing основание field") || moved != 0 {
-		t.Fatalf("moved = %d, err = %v", moved, err)
-	}
-}
-
 func TestUnknownIndentedKindKeepsRuleWarning(t *testing.T) {
 	repo, codex, git := stagedRepo(t)
 	output := filepath.Join(repo, "ordinary.md")
-	if err := importData(codex, output, "ordinary.md", []byte("Правило.\n"), false); err != nil {
+	if err := importData(codex, output, "ordinary.md", []byte("Правило.\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {

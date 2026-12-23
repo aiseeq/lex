@@ -137,7 +137,7 @@ func TestAbsorbRefusesTextAboveHeader(t *testing.T) {
 			codex := filepath.Join(dir, "cx")
 			data := []byte("# A\n\n- one\n\n- two\n")
 			mustWrite(t, out, data)
-			if err := importData(codex, out, "a.md", data, false); err != nil {
+			if err := importData(codex, out, "a.md", data); err != nil {
 				t.Fatal(err)
 			}
 			path := manifestOf(t, codex, "a.md")
@@ -190,7 +190,7 @@ func TestAbsorbKeepsHeaderCopyBelow(t *testing.T) {
 			codex := filepath.Join(dir, "cx")
 			data := []byte("# A\n\n- one\n\n- two\n")
 			mustWrite(t, out, data)
-			if err := importData(codex, out, "a.md", data, false); err != nil {
+			if err := importData(codex, out, "a.md", data); err != nil {
 				t.Fatal(err)
 			}
 			path := manifestOf(t, codex, "a.md")

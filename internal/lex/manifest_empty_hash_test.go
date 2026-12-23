@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
+
 	"testing"
 )
 
@@ -81,21 +81,6 @@ func TestManifestNoHashAbsorbOther(t *testing.T) {
 	assertManifestHealthy(t, codex)
 }
 
-func TestManifestNoHashQuotes(t *testing.T) {
-	_, codex, output, m, manifestPath, _ := noHashFixture(t)
-	makePartsUnhashed(t, manifestPath, m, m.parts[0])
-	mustWrite(t, output, []byte("first paragraph\n\nsecond paragraph (пользователь 03.02: «цитата»)\n"))
-	if err := Absorb(codex, output, AbsorbOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	report := filepath.Join(t.TempDir(), "quotes.json")
-	if err := QuotesToBasis(codex, QuotesToBasisOptions{Apply: true, Report: report}); err != nil {
-		t.Fatal(err)
-	}
-	assertNoHashLine(t, manifestPath, m.parts[0])
-	assertManifestHealthy(t, codex)
-}
-
 func TestManifestNoHashImportSymlink(t *testing.T) {
 	root, codex, output, m, manifestPath, _ := noHashFixture(t)
 	makePartsUnhashed(t, manifestPath, m, m.parts[0])
@@ -131,42 +116,6 @@ func TestManifestNoHashAbsorbSelf(t *testing.T) {
 	assertNoHashLine(t, manifestPath, m.parts[1])
 	if err := Build(codex, true); err != nil {
 		t.Fatalf("build --check: %v", err)
-	}
-}
-
-func TestManifestNoHashRefreshRefuses(t *testing.T) {
-	root, codex, output, m, manifestPath, firstFragment := noHashFixture(t)
-	makePartsUnhashed(t, manifestPath, m, m.parts[0])
-	beforeManifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fragmentsBefore := map[string][]byte{}
-	for _, id := range m.parts {
-		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		fragmentsBefore[path], err = os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	newSource := []byte("changed paragraph\n\nsecond paragraph\n")
-	mustWrite(t, output, newSource)
-	err = ImportWithOptions(codex, output, ImportOptions{Refresh: true, Home: root})
-	if err == nil || !strings.Contains(err.Error(), "fragment body was edited") {
-		t.Fatalf("refresh error = %v, want edited fragment refusal", err)
-	}
-	afterManifest, err := os.ReadFile(manifestPath)
-	if err != nil || !bytes.Equal(beforeManifest, afterManifest) {
-		t.Fatalf("refresh changed manifest: %v", err)
-	}
-	for path, before := range fragmentsBefore {
-		after, readErr := os.ReadFile(path)
-		if readErr != nil || !bytes.Equal(before, after) {
-			t.Fatalf("refresh changed fragment %s: %v", path, readErr)
-		}
-	}
-	if _, err := os.Stat(firstFragment); err != nil {
-		t.Fatalf("first fragment missing: %v", err)
 	}
 }
 

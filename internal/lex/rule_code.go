@@ -235,7 +235,6 @@ func diskRecordWarnings(codex string, referenced map[string]bool, cache codeTarg
 		b, _, _ = normalizeFragment(b)
 		if fragmentIsRecord(b) {
 			warnings = append(warnings, codeLinkWarnings(path, b, cache)...)
-			warnings = append(warnings, overrideWarnings(codex, id, b, readCodexFile)...)
 		}
 		return nil
 	})
@@ -485,22 +484,4 @@ func codeConfirmationWritePlan(codex, path, rel string, updated []byte) (codeCon
 		}
 	}
 	return plan, nil
-}
-
-func preflightCodeConfirmation(codex, path, rel string, updated []byte) error {
-	plan, err := codeConfirmationWritePlan(codex, path, rel, updated)
-	if err != nil {
-		return err
-	}
-	if plan.fragmentChanged {
-		if err := checkCodexFileWritable(path); err != nil {
-			return fmt.Errorf("write fragment %s: %w", path, err)
-		}
-	}
-	for _, c := range plan.changes {
-		if err := checkCodexFileWritable(c.path); err != nil {
-			return fmt.Errorf("write manifest %s: %w", c.path, err)
-		}
-	}
-	return nil
 }

@@ -89,7 +89,7 @@ func replaceSecondTestOccurrence(data, old, replacement []byte) []byte {
 func setupRepeatedPartAdviceFixture(t *testing.T, original []byte, withHeader ...bool) (string, string) {
 	t.Helper()
 	codex, out := t.TempDir(), filepath.Join(t.TempDir(), "guide.md")
-	if err := importData(codex, out, "guide.md", original, false); err != nil {
+	if err := importData(codex, out, "guide.md", original); err != nil {
 		t.Fatal(err)
 	}
 	manifestPath := filepath.Join(codex, "manifest", "guide.md.yaml")

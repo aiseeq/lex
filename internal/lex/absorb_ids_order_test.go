@@ -15,7 +15,7 @@ func TestAbsorbNewFragmentIDsFollowFileOrder(t *testing.T) {
 		runDir := filepath.Join(root, fmt.Sprintf("run-%03d", run))
 		codex := filepath.Join(runDir, "codex")
 		out := filepath.Join(runDir, "docs", "g.md")
-		if err := importData(codex, out, "docs/g.md", []byte("# T\n\n- one\n\n- two\n\n- three\n\n"), false); err != nil {
+		if err := importData(codex, out, "docs/g.md", []byte("# T\n\n- one\n\n- two\n\n- three\n\n")); err != nil {
 			t.Fatalf("run %d: import: %v", run, err)
 		}
 		manifestPath := filepath.Join(codex, "manifest", codexKey("docs/g.md")+".yaml")

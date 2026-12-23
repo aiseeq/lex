@@ -17,7 +17,7 @@ import (
 	"unicode/utf8"
 )
 
-func TestSymlinkImportTracksTargetAndRefresh(t *testing.T) {
+func TestSymlinkImportTracksTarget(t *testing.T) {
 	root := t.TempDir()
 	codex := filepath.Join(root, "codex")
 	target := filepath.Join(root, "CLAUDE.md")
@@ -26,10 +26,10 @@ func TestSymlinkImportTracksTargetAndRefresh(t *testing.T) {
 	if err := os.Symlink("CLAUDE.md", link); err != nil {
 		t.Fatal(err)
 	}
-	importLink := func(refresh bool) error {
-		return ImportWithOptions(codex, link, ImportOptions{Refresh: refresh, Home: root})
+	importLink := func() error {
+		return ImportWithOptions(codex, link, ImportOptions{Home: root})
 	}
-	if err := importLink(false); err != nil {
+	if err := importLink(); err != nil {
 		t.Fatal(err)
 	}
 	manifestPath := filepath.Join(codex, "manifest", codexKey("CLAUDE.md")+".yaml")
@@ -40,22 +40,22 @@ func TestSymlinkImportTracksTargetAndRefresh(t *testing.T) {
 	if len(m.links) != 1 || m.links[0].path != link || m.links[0].target != "CLAUDE.md" {
 		t.Fatalf("manifest links = %#v", m.links)
 	}
-	if err := importLink(false); err != nil {
+	if err := importLink(); err != nil {
 		t.Fatalf("unchanged symlink import: %v", err)
 	}
 	mustWrite(t, target, []byte("# changed\n"))
-	if err := importLink(false); err == nil || !strings.Contains(err.Error(), "source changed; re-import with --refresh") {
-		t.Fatalf("changed target import must require refresh, got %v", err)
+	if err := importLink(); err == nil || !strings.Contains(err.Error(), "source changed; run `lex absorb") {
+		t.Fatalf("changed target import must require absorb, got %v", err)
 	}
-	if err := importLink(true); err != nil {
-		t.Fatalf("refresh through symlink: %v", err)
+	if err := Absorb(codex, target, AbsorbOptions{}); err != nil {
+		t.Fatalf("absorb through symlink: %v", err)
 	}
 	if err := Build(codex, false); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(target)
 	if err != nil || string(got) != "# changed\n" {
-		t.Fatalf("refreshed target = %q, %v", got, err)
+		t.Fatalf("rebuilt target = %q, %v", got, err)
 	}
 }
 
@@ -217,69 +217,6 @@ func TestStagedSymlinkChangesAreGuarded(t *testing.T) {
 	}
 }
 
-func TestSymlinkHeaderAndRefreshPersistence(t *testing.T) {
-	root := t.TempDir()
-	codex := filepath.Join(root, "codex")
-	target := filepath.Join(root, "CLAUDE.md")
-	link := filepath.Join(root, "AGENTS.md")
-	mustWrite(t, target, []byte("# original\n"))
-	if err := os.Symlink("CLAUDE.md", link); err != nil {
-		t.Fatal(err)
-	}
-	opts := ImportOptions{Home: root}
-	if err := ImportWithOptions(codex, target, opts); err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(codex, "manifest", codexKey("CLAUDE.md")+".yaml")
-	if err := setManifestHeader(codex, "CLAUDE.md", true); err != nil {
-		t.Fatal(err)
-	}
-	if err := ImportWithOptions(codex, target, opts); err != nil {
-		t.Fatal(err)
-	}
-	m, err := readManifest(manifestPath)
-	if err != nil || !m.header {
-		t.Fatalf("unchanged import lost header: header=%v err=%v", m.header, err)
-	}
-	if err := ImportWithOptions(codex, link, opts); err != nil {
-		t.Fatal(err)
-	}
-	if err := ImportWithOptions(codex, link, opts); err != nil {
-		t.Fatal(err)
-	}
-	m, err = readManifest(manifestPath)
-	if err != nil || !m.header || len(m.links) != 1 {
-		t.Fatalf("symlink import changed header or lost link: %#v err=%v", m, err)
-	}
-	mustWrite(t, target, []byte("# refreshed\n"))
-	if err := ImportWithOptions(codex, link, ImportOptions{Home: root, Refresh: true}); err != nil {
-		t.Fatal(err)
-	}
-	m, err = readManifest(manifestPath)
-	if err != nil || !m.header || len(m.links) != 1 || m.links[0].path != link {
-		t.Fatalf("refresh lost header or link: %#v err=%v", m, err)
-	}
-	if err := Build(codex, false); err != nil {
-		t.Fatal(err)
-	}
-	for _, edit := range []string{"# first manual edit\n", "# second manual edit\n"} {
-		mustWrite(t, target, append(generatedMarker(manifestPath), []byte(edit)...))
-		if err := ImportWithOptions(codex, target, ImportOptions{Home: root, Refresh: true}); err != nil {
-			t.Fatalf("refresh edited output: %v", err)
-		}
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		built, err := os.ReadFile(target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := bytes.Count(built, []byte("<!-- lex: собран из ")); got != 1 || !bytes.Contains(built, []byte(edit)) {
-			t.Fatalf("refresh cycle lost edits or duplicated generated marker (%d): %q", got, built)
-		}
-	}
-}
-
 func TestRepeatedImportDoesNotRewriteManifest(t *testing.T) {
 	root := t.TempDir()
 	codex := filepath.Join(root, "codex")
@@ -306,28 +243,6 @@ func TestRepeatedImportDoesNotRewriteManifest(t *testing.T) {
 	}
 	if !info.ModTime().Equal(stamp) {
 		t.Fatalf("unchanged import rewrote manifest: mtime=%v want %v", info.ModTime(), stamp)
-	}
-}
-
-func TestRefreshThroughTargetPreservesLinks(t *testing.T) {
-	root := t.TempDir()
-	codex := filepath.Join(root, "codex")
-	target := filepath.Join(root, "CLAUDE.md")
-	link := filepath.Join(root, "AGENTS.md")
-	mustWrite(t, target, []byte("old\n"))
-	if err := os.Symlink("CLAUDE.md", link); err != nil {
-		t.Fatal(err)
-	}
-	if err := ImportWithOptions(codex, link, ImportOptions{Home: root}); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, target, []byte("new\n"))
-	if err := ImportWithOptions(codex, target, ImportOptions{Home: root, Refresh: true}); err != nil {
-		t.Fatal(err)
-	}
-	m, err := readManifest(manifestOf(t, codex, "CLAUDE.md"))
-	if err != nil || len(m.links) != 1 || m.links[0].path != link || m.links[0].target != "CLAUDE.md" {
-		t.Fatalf("direct target refresh lost symlink: links=%#v err=%v", m.links, err)
 	}
 }
 
@@ -401,7 +316,7 @@ func TestBuildCheckGuardsAllLinksWithoutCreating(t *testing.T) {
 		{path: filepath.Join(root, "b", "GEMINI.md"), target: "../CLAUDE.md"},
 		{path: filepath.Join(root, "a", "AGENTS.md"), target: "../CLAUDE.md"},
 	}
-	if err := importDataWithLinks(codex, out, "CLAUDE.md", []byte("body\n"), false, links); err != nil {
+	if err := importDataWithLinks(codex, out, "CLAUDE.md", []byte("body\n"), links); err != nil {
 		t.Fatal(err)
 	}
 	m, err := readManifest(filepath.Join(codex, "manifest", codexKey("CLAUDE.md")+".yaml"))
@@ -562,7 +477,7 @@ func TestOutputsUnderDoesNotSelectLinkAtParentPath(t *testing.T) {
 	root := t.TempDir()
 	codex := filepath.Join(root, "codex")
 	out := filepath.Join(root, "outside.md")
-	if err := importData(codex, out, "outside.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "outside.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifestPath := manifestOf(t, codex, "outside.md")
@@ -590,7 +505,7 @@ func TestOutputsUnderChecksSelectedOutputsAndLinksSeparately(t *testing.T) {
 	}
 	selectedOutput := filepath.Join(under, "selected.md")
 	mustWrite(t, selectedOutput, []byte("selected output\n"))
-	if err := importData(codex, selectedOutput, "selected.md", []byte("selected output\n"), false); err != nil {
+	if err := importData(codex, selectedOutput, "selected.md", []byte("selected output\n")); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(root, "outside.md")
@@ -661,7 +576,7 @@ func TestOutputsUnderMalformedLinkNamesManifest(t *testing.T) {
 	root := t.TempDir()
 	codex := filepath.Join(root, "codex")
 	out := filepath.Join(root, "CLAUDE.md")
-	if err := importData(codex, out, "CLAUDE.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "CLAUDE.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifestPath := manifestOf(t, codex, "CLAUDE.md")
@@ -681,7 +596,7 @@ func TestSymTailMalformedManifestErrorStartsWithPath(t *testing.T) {
 	root := t.TempDir()
 	codex := filepath.Join(root, "codex")
 	out := filepath.Join(root, "CLAUDE.md")
-	if err := importData(codex, out, "CLAUDE.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "CLAUDE.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifestPath := manifestOf(t, codex, "CLAUDE.md")
@@ -710,7 +625,7 @@ func TestSymTailOutputsUnderRejectsSymlinkInOutputDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(linkDir, "CLAUDE.md")
-	if err := importData(codex, out, "CLAUDE.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "CLAUDE.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -837,7 +752,7 @@ func TestImportBuildSynthetic(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			codex := t.TempDir()
 			out := filepath.Join(t.TempDir(), "out.md")
-			if err := importData(codex, out, tc.rel, tc.data, false); err != nil {
+			if err := importData(codex, out, tc.rel, tc.data); err != nil {
 				t.Fatal(err)
 			}
 			m, err := readManifest(filepath.Join(codex, "manifest", codexKey(tc.rel)+".yaml"))
@@ -884,7 +799,7 @@ func TestImportUsesHomeEnvironment(t *testing.T) {
 	source := filepath.Join(home, "source.md")
 	mustWrite(t, source, []byte("# source\n"))
 	codex := filepath.Join(t.TempDir(), "codex")
-	if err := Import(codex, source, false); err != nil {
+	if err := Import(codex, source); err != nil {
 		t.Fatalf("Import with source under HOME: %v", err)
 	}
 }
@@ -903,7 +818,7 @@ func TestStatusWithHomeUsesHomeEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "lex import --refresh --codex " + strconv.Quote(codex) + " " + strconv.Quote(out)
+	want := "lex absorb --codex " + strconv.Quote(codex) + " " + strconv.Quote(out)
 	if len(entries) != 1 || entries[0].Command != want {
 		t.Fatalf("status command = %#v, want %q", entries, want)
 	}
@@ -934,109 +849,13 @@ func TestImportPublicAPIIsIdempotentAndChecksSource(t *testing.T) {
 	}
 }
 
-func TestImportRefreshGuards(t *testing.T) {
-	for _, mode := range []string{"unrefreshed", "edited", "unlisted"} {
-		t.Run(mode, func(t *testing.T) {
-			codex := t.TempDir()
-			out := filepath.Join(t.TempDir(), "source.md")
-			rel := "refresh/source.md"
-			if err := importData(codex, out, rel, []byte("old\n"), false); err != nil {
-				t.Fatal(err)
-			}
-			m, err := readManifest(filepath.Join(codex, "manifest", codexKey(rel)+".yaml"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			frag := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
-			switch mode {
-			case "edited":
-				b, _ := os.ReadFile(frag)
-				mustWrite(t, frag, append(b, []byte("manual\n")...))
-			case "unlisted":
-				mustWrite(t, filepath.Join(filepath.Dir(frag), "extra.md"), []byte("extra"))
-			}
-			err = importData(codex, out, rel, []byte("new\n"), mode != "unrefreshed")
-			if err == nil {
-				t.Fatal("expected refresh error")
-			}
-			if mode == "unrefreshed" && !strings.Contains(err.Error(), "--refresh") {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if mode != "unrefreshed" && !strings.Contains(err.Error(), "fragment") {
-				t.Fatalf("expected fragment path diagnostic, got %v", err)
-			}
-			if _, statErr := os.Stat(frag); statErr != nil {
-				t.Fatalf("preflight removed fragment: %v", statErr)
-			}
-		})
-	}
-}
-
-func TestRefreshRejectsEditedHeader(t *testing.T) {
-	codex := t.TempDir()
-	out := filepath.Join(t.TempDir(), "source.md")
-	rel := "refresh/header.md"
-	if err := importData(codex, out, rel, []byte("old body\n"), false); err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(codex, "manifest", codexKey(rel)+".yaml")
-	m, err := readManifest(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fragment := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
-	original, err := os.ReadFile(fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edited := bytes.Replace(original, []byte("цель: "), []byte("цель: важная цель"), 1)
-	mustWrite(t, fragment, edited)
-	err = importData(codex, out, rel, []byte("new body\n"), true)
-	if err == nil || !strings.Contains(err.Error(), fragment) {
-		t.Fatalf("expected fragment path in refresh error, got %v", err)
-	}
-	after, err := os.ReadFile(fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(after, edited) {
-		t.Fatal("refresh changed the manually edited header")
-	}
-}
-
-func TestRefreshSuccessBuildsNewSource(t *testing.T) {
-	codex := t.TempDir()
-	out := filepath.Join(t.TempDir(), "source.md")
-	rel := "refresh/success.md"
-	if err := importData(codex, out, rel, []byte("old source\n"), false); err != nil {
-		t.Fatal(err)
-	}
-	newSource := []byte("# New section\nnew body\n")
-	if err := importData(codex, out, rel, newSource, true); err != nil {
-		t.Fatalf("refresh should succeed without fragment edits: %v", err)
-	}
-	if err := Build(codex, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := Build(codex, true); err != nil {
-		t.Fatalf("refreshed codex should check cleanly: %v", err)
-	}
-	built, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(built, newSource) {
-		t.Fatalf("built %q, want refreshed bytes %q", built, newSource)
-	}
-}
-
 func TestImportKeyCollisionAndDeterminism(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
 	for _, codex := range []string{first, second} {
-		if err := importData(codex, "/srv/example/a-b-c.md", "a/b-c.md", []byte("same\n"), false); err != nil {
+		if err := importData(codex, "/srv/example/a-b-c.md", "a/b-c.md", []byte("same\n")); err != nil {
 			t.Fatal(err)
 		}
-		if err := importData(codex, "/srv/example/a-b-c.md", "a-b/c.md", []byte("same\n"), false); err != nil {
+		if err := importData(codex, "/srv/example/a-b-c.md", "a-b/c.md", []byte("same\n")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1046,7 +865,7 @@ func TestImportKeyCollisionAndDeterminism(t *testing.T) {
 	if !bytes.Equal(treeBytes(t, first), treeBytes(t, second)) {
 		t.Fatal("imports are not deterministic")
 	}
-	if err := importData(first, "/another/out.md", "a/b-c.md", []byte("other\n"), true); err == nil || !strings.Contains(err.Error(), "already points") {
+	if err := importData(first, "/another/out.md", "a/b-c.md", []byte("other\n")); err == nil || !strings.Contains(err.Error(), "already points") {
 		t.Fatalf("expected out collision error, got %v", err)
 	}
 }
@@ -1055,10 +874,10 @@ func TestBuildReportsAllMismatches(t *testing.T) {
 	codex := t.TempDir()
 	outA := filepath.Join(t.TempDir(), "a.md")
 	outB := filepath.Join(t.TempDir(), "b.md")
-	if err := importData(codex, outA, "a.md", []byte("A\n"), false); err != nil {
+	if err := importData(codex, outA, "a.md", []byte("A\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, outB, "b.md", []byte("B\n"), false); err != nil {
+	if err := importData(codex, outB, "b.md", []byte("B\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1077,7 +896,7 @@ func TestBuildRejectsMalformedFragments(t *testing.T) {
 		codex := t.TempDir()
 		out := filepath.Join(t.TempDir(), "out.md")
 		rel := "bad/newline.md"
-		if err := importData(codex, out, rel, []byte("# One\n\n# Two\n"), false); err != nil {
+		if err := importData(codex, out, rel, []byte("# One\n\n# Two\n")); err != nil {
 			t.Fatal(err)
 		}
 		m, _ := readManifest(filepath.Join(codex, "manifest", codexKey(rel)+".yaml"))
@@ -1092,7 +911,7 @@ func TestBuildRejectsMalformedFragments(t *testing.T) {
 		codex := t.TempDir()
 		out := filepath.Join(t.TempDir(), "out.md")
 		rel := "bad/header.md"
-		if err := importData(codex, out, rel, []byte("text\n"), false); err != nil {
+		if err := importData(codex, out, rel, []byte("text\n")); err != nil {
 			t.Fatal(err)
 		}
 		m, _ := readManifest(filepath.Join(codex, "manifest", codexKey(rel)+".yaml"))
@@ -1102,6 +921,22 @@ func TestBuildRejectsMalformedFragments(t *testing.T) {
 		mustWrite(t, p, b)
 		if err := Build(codex, false); err == nil || !strings.Contains(err.Error(), p) {
 			t.Fatalf("expected malformed-header path error, got %v", err)
+		}
+	})
+	t.Run("removed header field", func(t *testing.T) {
+		codex := t.TempDir()
+		out := filepath.Join(t.TempDir(), "out.md")
+		rel := "bad/removed-field.md"
+		if err := importData(codex, out, rel, []byte("text\n")); err != nil {
+			t.Fatal(err)
+		}
+		m, _ := readManifest(filepath.Join(codex, "manifest", codexKey(rel)+".yaml"))
+		p := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
+		b, _ := os.ReadFile(p)
+		b = bytes.Replace(b, []byte("снять_когда:"), []byte("переопределяет: rules/one\nснять_когда:"), 1)
+		mustWrite(t, p, b)
+		if err := Build(codex, false); err == nil || !strings.Contains(err.Error(), p) {
+			t.Fatalf("expected unknown-header-field path error, got %v", err)
 		}
 	})
 }
@@ -1142,7 +977,7 @@ func TestUTF8TruncationAndSlug(t *testing.T) {
 func TestCutoverBuildGuardAndForce(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "a.md", []byte("source\n"), false); err != nil {
+	if err := importData(codex, out, "a.md", []byte("source\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1199,7 +1034,7 @@ func TestCutoverBuildGuardAndForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
-		t.Fatalf("second build after hash refresh failed: %v", err)
+		t.Fatalf("second build after hash update failed: %v", err)
 	}
 }
 
@@ -1211,7 +1046,7 @@ func TestForeignCodexOutputGuard(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(out), directoryMode); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(owner, out, "OUT.md", []byte("# Original\n\nBody\n"), false); err != nil {
+	if err := importData(owner, out, "OUT.md", []byte("# Original\n\nBody\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(owner, "OUT.md", true); err != nil {
@@ -1321,7 +1156,7 @@ func TestForeignCodexHeaderAfterFrontMatterAndPlainYamlText(t *testing.T) {
 	}
 	body := []byte("---\nname: example\n---\n# Skill\n\nInstructions\n")
 	owner := filepath.Join(root, "owner")
-	if err := importData(owner, out, "SKILL.md", body, false); err != nil {
+	if err := importData(owner, out, "SKILL.md", body); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(owner, "SKILL.md", true); err != nil {
@@ -1377,7 +1212,7 @@ func TestForeignCodexUnderManifestWithManifestInBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := []byte("# Q\n\n- /manifest/y.yaml. appears in the body\n")
-	if err := importData(owner, out, "Q.md", body, false); err != nil {
+	if err := importData(owner, out, "Q.md", body); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(owner, "Q.md", true); err != nil {
@@ -1418,7 +1253,7 @@ func TestNestedCodexCannotOverwriteEitherOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := []byte("# Shared output\n")
-	if err := importData(owner, out, "OUT.md", body, false); err != nil {
+	if err := importData(owner, out, "OUT.md", body); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(owner, "OUT.md", true); err != nil {
@@ -1472,7 +1307,7 @@ func TestForeignCodexDiagnosticWithYamlDirectory(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(out), directoryMode); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(owner, out, "OUT.md", []byte("# Output\n"), false); err != nil {
+	if err := importData(owner, out, "OUT.md", []byte("# Output\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(owner, "OUT.md", true); err != nil {
@@ -1502,7 +1337,7 @@ func TestCutoverAbsorbAndBoundaryDraft(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
 	original := []byte("# One\nalpha\n\n# Two\nbeta\n")
-	if err := importData(codex, out, "a.md", original, false); err != nil {
+	if err := importData(codex, out, "a.md", original); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1535,7 +1370,7 @@ func TestAbsorbRepeatedLineUsesLegacySingleFragmentRange(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
 	original := []byte("# T\n\n## R\n- B\n- B\n- C\n")
-	if err := importData(codex, out, "repeat.md", original, false); err != nil {
+	if err := importData(codex, out, "repeat.md", original); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1573,7 +1408,7 @@ func TestAbsorbRepeatedLineUsesLegacySingleFragmentRange(t *testing.T) {
 func TestAbsorbWithoutFinalNewlineKeepsLastFragment(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "eof.md", []byte("# T\n\n## R\n- B\n- A\n"), false); err != nil {
+	if err := importData(codex, out, "eof.md", []byte("# T\n\n## R\n- B\n- A\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1611,7 +1446,7 @@ func TestAbsorbWithoutFinalNewlineKeepsLastFragment(t *testing.T) {
 func TestAbsorbRejectsEditedRepeatedManifestPart(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "duplicate.md", []byte("first\n\nsecond\n"), false); err != nil {
+	if err := importData(codex, out, "duplicate.md", []byte("first\n\nsecond\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifestPath := filepath.Join(codex, "manifest", codexKey("duplicate.md")+".yaml")
@@ -1655,7 +1490,7 @@ func TestAbsorbInsertionsShiftFollowingFragmentAndUpdateHashes(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
 	original := []byte("# T\n\np1\np2\np3\n\n## B\n- b1\n- b2\n")
-	if err := importData(codex, out, "shift.md", original, false); err != nil {
+	if err := importData(codex, out, "shift.md", original); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1699,7 +1534,7 @@ func TestAbsorbInsertionsShiftFollowingFragmentAndUpdateHashes(t *testing.T) {
 func TestAbsorbHeaderBuiltHashIncludesGeneratedHeader(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "header-absorb.md", []byte("# T\n\n## A\n- a1\n\n## B\n- b1\n"), false); err != nil {
+	if err := importData(codex, out, "header-absorb.md", []byte("# T\n\n## A\n- a1\n\n## B\n- b1\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(codex, "header-absorb.md", true); err != nil {
@@ -1733,7 +1568,7 @@ func TestAbsorbHeaderBuiltHashIncludesGeneratedHeader(t *testing.T) {
 func TestAbsorbMultipleDiffHunksAcrossFragments(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "multi.md", []byte("alpha\n\nbeta\n\ngamma\n"), false); err != nil {
+	if err := importData(codex, out, "multi.md", []byte("alpha\n\nbeta\n\ngamma\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1772,7 +1607,7 @@ func TestAbsorbMultipleDiffHunksAcrossFragments(t *testing.T) {
 func TestAbsorbMultipleHunksWithinOneFragment(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "same.md", []byte("one\nkeep\nthree\n"), false); err != nil {
+	if err := importData(codex, out, "same.md", []byte("one\nkeep\nthree\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1800,7 +1635,7 @@ func TestAbsorbAddBetweenFragments(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "between.md")
 	original := []byte("alpha\n\nbeta\n")
-	if err := importData(codex, out, "between.md", original, false); err != nil {
+	if err := importData(codex, out, "between.md", original); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1826,7 +1661,7 @@ func TestAbsorbMergeAndMoveDoesNotMisnameUntouchedFragment(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "merge-move.md")
 	original := []byte("first\n\nsecond\n\nthird\n")
-	if err := importData(codex, out, "merge-move.md", original, false); err != nil {
+	if err := importData(codex, out, "merge-move.md", original); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1849,7 +1684,7 @@ func TestAbsorbMergeAndMoveDoesNotMisnameUntouchedFragment(t *testing.T) {
 func TestAbsorbDeleteAndTwoInsertsKeepRenderedOrder(t *testing.T) {
 	codex, out := t.TempDir(), filepath.Join(t.TempDir(), "delete-two-inserts.md")
 	original := []byte("first\n\nsecond\n\nthird\n\nfourth\n")
-	if err := importData(codex, out, "delete-two-inserts.md", original, false); err != nil {
+	if err := importData(codex, out, "delete-two-inserts.md", original); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1878,7 +1713,7 @@ func TestAbsorbDeleteAndInsertKeepsRenderedOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			codex, out := t.TempDir(), filepath.Join(t.TempDir(), "delete-insert.md")
-			if err := importData(codex, out, "delete-insert.md", []byte(tc.original), false); err != nil {
+			if err := importData(codex, out, "delete-insert.md", []byte(tc.original)); err != nil {
 				t.Fatal(err)
 			}
 			if err := Build(codex, false); err != nil {
@@ -1910,7 +1745,7 @@ func assertAbsorbedOutputEquals(t *testing.T, codex, out string, want []byte) {
 func TestAbsorbMoveWithoutMergeRebuildsSameFile(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "move.md")
-	if err := importData(codex, out, "move.md", []byte("first\n\nsecond\n\nthird\n"), false); err != nil {
+	if err := importData(codex, out, "move.md", []byte("first\n\nsecond\n\nthird\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -1934,7 +1769,7 @@ func TestAbsorbAddAtEndOfSectionAndFile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			codex, out := t.TempDir(), filepath.Join(t.TempDir(), "end.md")
-			if err := importData(codex, out, "end.md", tc.original, false); err != nil {
+			if err := importData(codex, out, "end.md", tc.original); err != nil {
 				t.Fatal(err)
 			}
 			if err := Build(codex, false); err != nil {
@@ -1975,7 +1810,7 @@ func TestAbsorbAddAtEndOfSectionAndFile(t *testing.T) {
 
 func TestAbsorbRemoveFragment(t *testing.T) {
 	codex, out := t.TempDir(), filepath.Join(t.TempDir(), "remove.md")
-	if err := importData(codex, out, "remove.md", []byte("alpha\n\nbeta\n"), false); err != nil {
+	if err := importData(codex, out, "remove.md", []byte("alpha\n\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -2005,10 +1840,10 @@ func TestAbsorbRemoveFragment(t *testing.T) {
 func TestAbsorbRemoveSharedFragmentKeepsFile(t *testing.T) {
 	codex := t.TempDir()
 	outA, outB := filepath.Join(t.TempDir(), "a.md"), filepath.Join(t.TempDir(), "b.md")
-	if err := importData(codex, outA, "a.md", []byte("alpha\n\nbeta\n"), false); err != nil {
+	if err := importData(codex, outA, "a.md", []byte("alpha\n\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, outB, "b.md", []byte("beta\n"), false); err != nil {
+	if err := importData(codex, outB, "b.md", []byte("beta\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifestA := filepath.Join(codex, "manifest", codexKey("a.md")+".yaml")
@@ -2059,7 +1894,7 @@ func TestAbsorbRemoveSharedFragmentKeepsFile(t *testing.T) {
 func TestAbsorbDraftClearedAfterCommit(t *testing.T) {
 	repo := t.TempDir()
 	codex, out := filepath.Join(repo, "cx"), filepath.Join(repo, "out.md")
-	if err := importData(codex, out, "out.md", []byte("original\n"), false); err != nil {
+	if err := importData(codex, out, "out.md", []byte("original\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -2091,7 +1926,7 @@ func TestAbsorbDraftClearedAfterCommit(t *testing.T) {
 func TestAbsorbBoundaryHunkMixedWithValidHunkIsAtomic(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "mixed.md", []byte("alpha\nkeep\n# Boundary\nbeta\n"), false); err != nil {
+	if err := importData(codex, out, "mixed.md", []byte("alpha\nkeep\n# Boundary\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -2112,10 +1947,10 @@ func TestAbsorbBoundaryHunkMixedWithValidHunkIsAtomic(t *testing.T) {
 func TestAbsorbSharedFragmentPreflightAcrossHunks(t *testing.T) {
 	codex := t.TempDir()
 	outA, outB := filepath.Join(t.TempDir(), "a.md"), filepath.Join(t.TempDir(), "b.md")
-	if err := importData(codex, outA, "a.md", []byte("alpha\n\nbeta\n"), false); err != nil {
+	if err := importData(codex, outA, "a.md", []byte("alpha\n\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, outB, "b.md", []byte("other\n"), false); err != nil {
+	if err := importData(codex, outB, "b.md", []byte("other\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifestA := filepath.Join(codex, "manifest", codexKey("a.md")+".yaml")
@@ -2152,7 +1987,7 @@ func TestStatusUsesBuiltHashAndSuggestsCommandByHeader(t *testing.T) {
 	t.Run("build after fragment edit", func(t *testing.T) {
 		codex := t.TempDir()
 		out := filepath.Join(t.TempDir(), "built.md")
-		if err := importData(codex, out, "built.md", []byte("before\n"), false); err != nil {
+		if err := importData(codex, out, "built.md", []byte("before\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := setManifestHeader(codex, "built.md", true); err != nil {
@@ -2187,7 +2022,7 @@ func TestStatusUsesBuiltHashAndSuggestsCommandByHeader(t *testing.T) {
 	t.Run("absorb", func(t *testing.T) {
 		codex := t.TempDir()
 		out := filepath.Join(t.TempDir(), "built.md")
-		if err := importData(codex, out, "built.md", []byte("before\n"), false); err != nil {
+		if err := importData(codex, out, "built.md", []byte("before\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := setManifestHeader(codex, "built.md", true); err != nil {
@@ -2209,7 +2044,7 @@ func TestStatusUsesBuiltHashAndSuggestsCommandByHeader(t *testing.T) {
 	t.Run("edited built output suggests absorb", func(t *testing.T) {
 		codex := t.TempDir()
 		out := filepath.Join(t.TempDir(), "built.md")
-		if err := importData(codex, out, "built.md", []byte("before\n"), false); err != nil {
+		if err := importData(codex, out, "built.md", []byte("before\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := setManifestHeader(codex, "built.md", true); err != nil {
@@ -2225,23 +2060,23 @@ func TestStatusUsesBuiltHashAndSuggestsCommandByHeader(t *testing.T) {
 		}
 	})
 
-	t.Run("edited source suggests refresh", func(t *testing.T) {
+	t.Run("edited source suggests absorb", func(t *testing.T) {
 		codex := t.TempDir()
 		out := filepath.Join(t.TempDir(), "source.md")
-		if err := importData(codex, out, "source.md", []byte("before\n"), false); err != nil {
+		if err := importData(codex, out, "source.md", []byte("before\n")); err != nil {
 			t.Fatal(err)
 		}
 		mustWrite(t, out, []byte("edited\n"))
 		entries, err := StatusWithHome(codex, filepath.Dir(out))
-		if err != nil || len(entries) != 1 || !strings.Contains(entries[0].Command, "lex import --refresh --codex") {
-			t.Fatalf("status = %#v, %v; want refresh command", entries, err)
+		if err != nil || len(entries) != 1 || !strings.Contains(entries[0].Command, "lex absorb --codex") {
+			t.Fatalf("status = %#v, %v; want absorb command", entries, err)
 		}
 	})
 
 	t.Run("legacy manifest uses source hash", func(t *testing.T) {
 		codex := t.TempDir()
 		out := filepath.Join(t.TempDir(), "source.md")
-		if err := importData(codex, out, "source.md", []byte("before\n"), false); err != nil {
+		if err := importData(codex, out, "source.md", []byte("before\n")); err != nil {
 			t.Fatal(err)
 		}
 		manifestPath := filepath.Join(codex, "manifest", codexKey("source.md")+".yaml")
@@ -2252,15 +2087,15 @@ func TestStatusUsesBuiltHashAndSuggestsCommandByHeader(t *testing.T) {
 		mustWrite(t, manifestPath, bytes.Replace(raw, []byte("built_sha256: "+sha([]byte("before\n"))+"\n"), nil, 1))
 		mustWrite(t, out, []byte("edited\n"))
 		entries, err := StatusWithHome(codex, filepath.Dir(out))
-		if err != nil || len(entries) != 1 || !strings.Contains(entries[0].Command, "lex import --refresh --codex") {
-			t.Fatalf("status = %#v, %v; want legacy refresh command", entries, err)
+		if err != nil || len(entries) != 1 || !strings.Contains(entries[0].Command, "lex absorb --codex") {
+			t.Fatalf("status = %#v, %v; want legacy absorb command", entries, err)
 		}
 	})
 
 	t.Run("legacy built manifest suggests absorb", func(t *testing.T) {
 		codex := t.TempDir()
 		out := filepath.Join(t.TempDir(), "built.md")
-		if err := importData(codex, out, "built.md", []byte("before\n"), false); err != nil {
+		if err := importData(codex, out, "built.md", []byte("before\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := setManifestHeader(codex, "built.md", true); err != nil {
@@ -2287,135 +2122,6 @@ func TestStatusUsesBuiltHashAndSuggestsCommandByHeader(t *testing.T) {
 	})
 }
 
-func TestStatusUsesGeneratedOutputAndRefreshability(t *testing.T) {
-	t.Run("refresh with generated header stays clean", func(t *testing.T) {
-		root := t.TempDir()
-		codex := filepath.Join(root, "codex")
-		out := filepath.Join(root, "refresh.md")
-		mustWrite(t, out, []byte("item one\n"))
-		if err := ImportWithOptions(codex, out, ImportOptions{Home: root}); err != nil {
-			t.Fatal(err)
-		}
-		if err := setManifestHeader(codex, "refresh.md", true); err != nil {
-			t.Fatal(err)
-		}
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		built, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWrite(t, out, bytes.Replace(built, []byte("item one"), []byte("item one edited"), 1))
-		if err := ImportWithOptions(codex, out, ImportOptions{Home: root, Refresh: true}); err != nil {
-			t.Fatal(err)
-		}
-		entries, err := StatusWithHome(codex, root)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("status after refresh = %#v, %v", entries, err)
-		}
-	})
-
-	t.Run("fragment edits suggest absorb without header", func(t *testing.T) {
-		codex := t.TempDir()
-		out := filepath.Join(t.TempDir(), "plain.md")
-		if err := importData(codex, out, "plain.md", []byte("line one\n"), false); err != nil {
-			t.Fatal(err)
-		}
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		m, err := readManifest(filepath.Join(codex, "manifest", codexKey("plain.md")+".yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		fragment := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
-		raw, err := os.ReadFile(fragment)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := fragmentBody(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWrite(t, fragment, replaceFragmentBody(raw, body, []byte("line one rebuilt\n")))
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		mustWrite(t, out, []byte("line one rebuilt by hand\n"))
-		entries, err := StatusWithHome(codex, filepath.Dir(out))
-		if err != nil || len(entries) != 1 || !strings.Contains(entries[0].Command, "lex absorb --codex") {
-			t.Fatalf("status = %#v, %v; want absorb command", entries, err)
-		}
-	})
-
-	t.Run("legacy manifest matches current fragments", func(t *testing.T) {
-		codex := t.TempDir()
-		out := filepath.Join(t.TempDir(), "legacy.md")
-		if err := importData(codex, out, "legacy.md", []byte("before\n"), false); err != nil {
-			t.Fatal(err)
-		}
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		m, err := readManifest(filepath.Join(codex, "manifest", codexKey("legacy.md")+".yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		fragment := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
-		raw, err := os.ReadFile(fragment)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := fragmentBody(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWrite(t, fragment, replaceFragmentBody(raw, body, []byte("after\n")))
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		manifestPath := filepath.Join(codex, "manifest", codexKey("legacy.md")+".yaml")
-		manifestData, err := os.ReadFile(manifestPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		legacy := bytes.Replace(manifestData, []byte("built_sha256: "+sha([]byte("after\n"))+"\n"), nil, 1)
-		if bytes.Contains(legacy, []byte("built_sha256")) {
-			t.Fatalf("manifest still records the build hash: %s", legacy)
-		}
-		mustWrite(t, manifestPath, legacy)
-		entries, err := StatusWithHome(codex, filepath.Dir(out))
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("status for matching legacy output = %#v, %v", entries, err)
-		}
-	})
-
-	t.Run("removed generated header remains changed", func(t *testing.T) {
-		codex := t.TempDir()
-		out := filepath.Join(t.TempDir(), "built.md")
-		if err := importData(codex, out, "built.md", []byte("body\n"), false); err != nil {
-			t.Fatal(err)
-		}
-		if err := setManifestHeader(codex, "built.md", true); err != nil {
-			t.Fatal(err)
-		}
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		manifestPath := filepath.Join(codex, "manifest", codexKey("built.md")+".yaml")
-		built, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWrite(t, out, withoutGeneratedHeader(built, manifestPath))
-		entries, err := StatusWithHome(codex, filepath.Dir(out))
-		if err != nil || len(entries) != 1 {
-			t.Fatalf("status after header removal = %#v, %v; want changed file", entries, err)
-		}
-	})
-}
-
 func TestStatusConflictDiagnosticsAndPartialFragmentErrors(t *testing.T) {
 	t.Run("header and fragment changes offer both ways", func(t *testing.T) {
 		for _, header := range []bool{true, false} {
@@ -2426,7 +2132,7 @@ func TestStatusConflictDiagnosticsAndPartialFragmentErrors(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				codex := t.TempDir()
 				out := filepath.Join(t.TempDir(), "conflict.md")
-				if err := importData(codex, out, "conflict.md", []byte("alpha one\nbeta two\n"), false); err != nil {
+				if err := importData(codex, out, "conflict.md", []byte("alpha one\nbeta two\n")); err != nil {
 					t.Fatal(err)
 				}
 				if header {
@@ -2473,10 +2179,10 @@ func TestStatusConflictDiagnosticsAndPartialFragmentErrors(t *testing.T) {
 		codex := filepath.Join(root, "codex")
 		lost := filepath.Join(root, "lost.md")
 		kept := filepath.Join(root, "kept.md")
-		if err := importData(codex, lost, "a-lost.md", []byte("lost line\n"), false); err != nil {
+		if err := importData(codex, lost, "a-lost.md", []byte("lost line\n")); err != nil {
 			t.Fatal(err)
 		}
-		if err := importData(codex, kept, "b-kept.md", []byte("kept line\n"), false); err != nil {
+		if err := importData(codex, kept, "b-kept.md", []byte("kept line\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := setManifestHeader(codex, "a-lost.md", true); err != nil {
@@ -2525,77 +2231,6 @@ func TestStatusConflictDiagnosticsAndPartialFragmentErrors(t *testing.T) {
 	})
 }
 
-func TestRefreshStoresDiskHashAndRecognizesHeaderVariants(t *testing.T) {
-	t.Run("refresh stores complete file hash and next edit suggests absorb", func(t *testing.T) {
-		root := t.TempDir()
-		codex := filepath.Join(root, "codex")
-		out := filepath.Join(root, "refresh.md")
-		mustWrite(t, out, []byte("item one\n"))
-		if err := ImportWithOptions(codex, out, ImportOptions{Home: root}); err != nil {
-			t.Fatal(err)
-		}
-		if err := setManifestHeader(codex, "refresh.md", true); err != nil {
-			t.Fatal(err)
-		}
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		built, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWrite(t, out, bytes.Replace(built, []byte("item one"), []byte("item one edited"), 1))
-		if err := ImportWithOptions(codex, out, ImportOptions{Home: root, Refresh: true}); err != nil {
-			t.Fatal(err)
-		}
-		disk, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := readManifest(filepath.Join(codex, "manifest", codexKey("refresh.md")+".yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if m.builtHash != sha(disk) {
-			t.Fatalf("built hash = %s, want disk hash %s", m.builtHash, sha(disk))
-		}
-		mustWrite(t, out, bytes.Replace(disk, []byte("item one edited"), []byte("item one edited again"), 1))
-		entries, err := StatusWithHome(codex, root)
-		if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Command, "lex absorb --codex ") || entries[0].KeepFragments != "" {
-			t.Fatalf("status after next file edit = %#v, %v; want only absorb", entries, err)
-		}
-	})
-
-	t.Run("alternate generated header is equivalent", func(t *testing.T) {
-		root := t.TempDir()
-		t.Setenv("HOME", root)
-		codex := filepath.Join(root, "codex")
-		out := filepath.Join(root, "document.md")
-		if err := importData(codex, out, "document.md", []byte("document body\n"), false); err != nil {
-			t.Fatal(err)
-		}
-		if err := setManifestHeader(codex, "document.md", true); err != nil {
-			t.Fatal(err)
-		}
-		if err := Build(codex, false); err != nil {
-			t.Fatal(err)
-		}
-		built, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		alternate := bytes.ReplaceAll(built, []byte("~/codex"), []byte(resolvePath(codex)))
-		if bytes.Equal(alternate, built) {
-			t.Fatal("generated header did not contain preferred home-relative path")
-		}
-		mustWrite(t, out, alternate)
-		entries, err := StatusWithHome(codex, root)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("status for alternate generated header = %#v, %v", entries, err)
-		}
-	})
-}
-
 func TestStatusLegacyFragmentsAndHints(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		name := "without header"
@@ -2606,7 +2241,7 @@ func TestStatusLegacyFragmentsAndHints(t *testing.T) {
 			codex := t.TempDir()
 			out := filepath.Join(t.TempDir(), "legacy.md")
 			source := []byte("# Start\n\n- alpha old\n\n## Interlude\n\n- beta old\n")
-			if err := importData(codex, out, "legacy.md", source, false); err != nil {
+			if err := importData(codex, out, "legacy.md", source); err != nil {
 				t.Fatal(err)
 			}
 			if header {
@@ -2667,11 +2302,11 @@ func TestStatusLegacyFragmentsAndHints(t *testing.T) {
 	}
 }
 
-func TestStatusRefreshNoOpSuggestsAbsorb(t *testing.T) {
+func TestStatusNoOpSuggestsAbsorb(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "back.md")
 	source := []byte("# Back\n\n- back one\n")
-	if err := importData(codex, out, "back.md", source, false); err != nil {
+	if err := importData(codex, out, "back.md", source); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, out, []byte("# Back\n\n- back one edited\n"))
@@ -2699,10 +2334,10 @@ func TestStatusMissingOutputContinues(t *testing.T) {
 	codex := filepath.Join(root, "codex")
 	missing := filepath.Join(root, "missing.md")
 	present := filepath.Join(root, "present.md")
-	if err := importData(codex, missing, "a-missing.md", []byte("missing text\n"), false); err != nil {
+	if err := importData(codex, missing, "a-missing.md", []byte("missing text\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, present, "b-present.md", []byte("present text\n"), false); err != nil {
+	if err := importData(codex, present, "b-present.md", []byte("present text\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(codex, "a-missing.md", true); err != nil {
@@ -2760,7 +2395,7 @@ func TestStatusHeaderFormAfterAbsorb(t *testing.T) {
 	t.Setenv("HOME", root)
 	codex := filepath.Join(root, "codex")
 	out := filepath.Join(root, "form.md")
-	if err := importData(codex, out, "form.md", []byte("form text\n"), false); err != nil {
+	if err := importData(codex, out, "form.md", []byte("form text\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(codex, "form.md", true); err != nil {
@@ -2820,49 +2455,11 @@ func TestStatusHeaderFormAfterAbsorb(t *testing.T) {
 	}
 }
 
-func TestStatusRefreshAfterHeaderRemovalHasSingleRecommendation(t *testing.T) {
-	root := t.TempDir()
-	codex := filepath.Join(root, "codex")
-	out := filepath.Join(root, "refresh.md")
-	if err := importData(codex, out, "refresh.md", []byte("original\n"), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := setManifestHeader(codex, "refresh.md", true); err != nil {
-		t.Fatal(err)
-	}
-	if err := Build(codex, false); err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := manifestOf(t, codex, "refresh.md")
-	built, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, out, withoutGeneratedHeader(built, manifestPath))
-	mustWrite(t, out, []byte("refreshed\n"))
-	if err := ImportWithOptions(codex, out, ImportOptions{Home: root, Refresh: true}); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, out, []byte("refreshed by hand\n"))
-	entries, err := StatusWithHome(codex, root)
-	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Command, "lex absorb --codex ") ||
-		entries[0].KeepFragments != "" {
-		t.Fatalf("status after refresh and edit = %#v, %v; want one absorb", entries, err)
-	}
-	if err := Absorb(codex, out, AbsorbOptions{}); err != nil {
-		t.Fatalf("run suggested absorb: %v", err)
-	}
-	entries, err = StatusWithHome(codex, root)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("status after suggested absorb = %#v, %v; want clean", entries, err)
-	}
-}
-
 func TestStatusLegacyHeaderStripsBeforeSourceHash(t *testing.T) {
 	root := t.TempDir()
 	codex := filepath.Join(root, "codex")
 	out := filepath.Join(root, "legacy.md")
-	if err := importData(codex, out, "legacy.md", []byte("original\n"), false); err != nil {
+	if err := importData(codex, out, "legacy.md", []byte("original\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(codex, "legacy.md", true); err != nil {
@@ -2896,28 +2493,6 @@ func TestStatusLegacyHeaderStripsBeforeSourceHash(t *testing.T) {
 	}
 }
 
-func TestStatusPurposeRefreshNoOpWithEditedFragments(t *testing.T) {
-	codex, out, _, m := purposeFixture(t, "- first\n- second\n")
-	mustWrite(t, out, []byte("- first\n- second\n"))
-	raw, err := os.ReadFile(filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := fragmentBody(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md"),
-		replaceFragmentBody(raw, body, []byte("- changed\n")))
-	before := treeBytes(t, codex)
-	if err := ImportWithOptions(codex, out, ImportOptions{Home: filepath.Dir(out), Refresh: true}); err != nil {
-		t.Fatalf("unchanged refresh should be a no-op despite fragment edits: %v", err)
-	}
-	if after := treeBytes(t, codex); !bytes.Equal(before, after) {
-		t.Fatal("no-op refresh changed codex")
-	}
-}
-
 func TestStatusPurposeAssessmentErrorDoesNotClaimFragmentChange(t *testing.T) {
 	codex, out, manifestPath, m := purposeFixture(t, "- first\n- second\n")
 	purposeFragment(t, codex, manifestPath, m, 0, "reason")
@@ -2936,8 +2511,11 @@ func TestStatusPurposeAssessmentErrorDoesNotClaimFragmentChange(t *testing.T) {
 	mustWrite(t, out, bytes.Replace(data, []byte(purposeMarker+"reason"), []byte(purposeMarker+"edited"), 1))
 	entries, err := StatusWithHome(codex, filepath.Dir(out))
 	if err != nil || len(entries) != 1 || entries[0].KeepFragments != "" ||
-		!strings.HasPrefix(entries[0].Command, "lex absorb --codex ") {
-		t.Fatalf("status after purpose edit = %#v, %v; want a single absorb recommendation", entries, err)
+		entries[0].Command != "" || entries[0].ConflictSummary != "" || !strings.Contains(entries[0].Refusal, `put the line "`+purposeMarker+`reason" back`) {
+		t.Fatalf("status after purpose edit = %#v, %v; want the refusal absorb gives, naming the line", entries, err)
+	}
+	if err := Absorb(codex, out, AbsorbOptions{}); err == nil || !strings.HasSuffix(err.Error(), entries[0].Refusal) {
+		t.Fatalf("absorb = %v; want refusal %q", err, entries[0].Refusal)
 	}
 }
 
@@ -2960,7 +2538,7 @@ func TestStatusFragmentProblemDoesNotRepeatPath(t *testing.T) {
 func TestCutoverHeaderAndStatus(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "a.md", []byte("body\n<!-- author -->\n"), false); err != nil {
+	if err := importData(codex, out, "a.md", []byte("body\n<!-- author -->\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(codex, "a.md", true); err != nil {
@@ -2992,7 +2570,7 @@ func TestCutoverCheckDetectsOrphanAndDraft(t *testing.T) {
 	}
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "a.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "a.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3071,7 +2649,7 @@ func TestCutoverStagedDetectsIndexDiskDrift(t *testing.T) {
 	if err := os.WriteFile(out, []byte("indexed\n"), fileMode); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, out, "instructions.md", []byte("indexed\n"), false); err != nil {
+	if err := importData(codex, out, "instructions.md", []byte("indexed\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3105,10 +2683,10 @@ func TestCutoverSharedAbsorbRequiresFlag(t *testing.T) {
 	codex := t.TempDir()
 	outA := filepath.Join(t.TempDir(), "a.md")
 	outB := filepath.Join(t.TempDir(), "b.md")
-	if err := importData(codex, outA, "a.md", []byte("original\n"), false); err != nil {
+	if err := importData(codex, outA, "a.md", []byte("original\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, outB, "b.md", []byte("other\n"), false); err != nil {
+	if err := importData(codex, outB, "b.md", []byte("other\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifestA := filepath.Join(codex, "manifest", codexKey("a.md")+".yaml")
@@ -3160,7 +2738,7 @@ func TestCutoverNoHeaderRemovesOnlyExactMarker(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "front.md")
 	source := []byte("---\ntitle: demo\n---\nbody\n<!-- author -->\n")
-	if err := importData(codex, out, "front.md", source, false); err != nil {
+	if err := importData(codex, out, "front.md", source); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(codex, "front.md", true); err != nil {
@@ -3194,7 +2772,7 @@ func TestCutoverNoHeaderRemovesOnlyExactMarker(t *testing.T) {
 func TestCutoverCheckDanglingManifestAndDraftWarning(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "dangling.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "dangling.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3216,7 +2794,7 @@ func TestCutoverCheckDanglingManifestAndDraftWarning(t *testing.T) {
 func TestCutoverStatusFindsSourceDrift(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "source.md")
-	if err := importData(codex, out, "status/source.md", []byte("original\n"), false); err != nil {
+	if err := importData(codex, out, "status/source.md", []byte("original\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3227,8 +2805,15 @@ func TestCutoverStatusFindsSourceDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || !strings.Contains(entries[0].Command, "lex import --refresh") || !strings.Contains(entries[0].Command, strconv.Quote(out)) {
-		t.Fatalf("expected refresh command, got %#v", entries)
+	if len(entries) != 1 || !strings.Contains(entries[0].Command, "lex absorb --codex ") || !strings.Contains(entries[0].Command, strconv.Quote(out)) {
+		t.Fatalf("expected absorb command, got %#v", entries)
+	}
+	if err := Absorb(codex, out, AbsorbOptions{}); err != nil {
+		t.Fatalf("run status advice for header:false source: %v", err)
+	}
+	entries, err = StatusWithHome(codex, filepath.Dir(out))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("status after advice = %#v, %v; want clean", entries, err)
 	}
 }
 func TestCutoverBuildRejectsSymlinkOutput(t *testing.T) {
@@ -3239,7 +2824,7 @@ func TestCutoverBuildRejectsSymlinkOutput(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, link, "link.md", []byte("generated\n"), false); err != nil {
+	if err := importData(codex, link, "link.md", []byte("generated\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err == nil || !strings.Contains(err.Error(), "symlink") {
@@ -3257,7 +2842,7 @@ func TestCutoverBuildRejectsSymlinkOutput(t *testing.T) {
 func TestReviewAbsorbInsertionAndRepeatedDraft(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "repeat.md", []byte("# One\nalpha\n\n# Two\nbeta\n"), false); err != nil {
+	if err := importData(codex, out, "repeat.md", []byte("# One\nalpha\n\n# Two\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3294,7 +2879,7 @@ func TestReviewAbsorbInsertionAndRepeatedDraft(t *testing.T) {
 func TestReviewRepeatedAbsorbWritesOneDraftField(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "twice.md", []byte("# One\nalpha\n\n# Two\nbeta\n"), false); err != nil {
+	if err := importData(codex, out, "twice.md", []byte("# One\nalpha\n\n# Two\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3329,10 +2914,10 @@ func TestCheckOutputsUnderFiltersManifestsAndResolvesPaths(t *testing.T) {
 	secondDir := filepath.Join(root, "projects", "second")
 	first := filepath.Join(firstDir, "CLAUDE.md")
 	second := filepath.Join(secondDir, "CLAUDE.md")
-	if err := importData(codex, first, "first.md", []byte("first\n"), false); err != nil {
+	if err := importData(codex, first, "first.md", []byte("first\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, second, "second.md", []byte("second\n"), false); err != nil {
+	if err := importData(codex, second, "second.md", []byte("second\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3340,7 +2925,7 @@ func TestCheckOutputsUnderFiltersManifestsAndResolvesPaths(t *testing.T) {
 	}
 	dotDotDir := filepath.Join(root, "..project")
 	dotDotOut := filepath.Join(dotDotDir, "CLAUDE.md")
-	if err := importData(codex, dotDotOut, "dot-dot.md", []byte("inside\n"), false); err != nil {
+	if err := importData(codex, dotDotOut, "dot-dot.md", []byte("inside\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3377,7 +2962,7 @@ func TestCheckOutputsUnderTree(t *testing.T) {
 	main := filepath.Join(root, "main")
 	tree := filepath.Join(root, "tree")
 	out := filepath.Join(main, "CLAUDE.md")
-	if err := importData(codex, out, "output.md", []byte("built\n"), false); err != nil {
+	if err := importData(codex, out, "output.md", []byte("built\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3458,7 +3043,7 @@ func TestCheckOutputsUnderTreeSupportsRelativeManifestOutput(t *testing.T) {
 	if err := os.MkdirAll(main, directoryMode); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, out, "output.md", []byte("built\n"), false); err != nil {
+	if err := importData(codex, out, "output.md", []byte("built\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3493,7 +3078,7 @@ func TestCheckOutputsUnderTreeRejectsOutputSymlink(t *testing.T) {
 	if err := os.MkdirAll(main, directoryMode); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, out, "output.md", []byte("built\n"), false); err != nil {
+	if err := importData(codex, out, "output.md", []byte("built\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3544,7 +3129,7 @@ func TestCheckOutputsUnderTreeUsesManifestPathWithoutResolvingOutputSymlinks(t *
 		if err := os.MkdirAll(main, directoryMode); err != nil {
 			t.Fatal(err)
 		}
-		if err := importData(codex, out, "output.md", []byte("built\n"), false); err != nil {
+		if err := importData(codex, out, "output.md", []byte("built\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := Build(codex, false); err != nil {
@@ -3585,7 +3170,7 @@ func TestCheckOutputsUnderTreeUsesManifestPathWithoutResolvingOutputSymlinks(t *
 		if err := os.MkdirAll(filepath.Dir(out), directoryMode); err != nil {
 			t.Fatal(err)
 		}
-		if err := importData(codex, out, "rule.md", []byte("built\n"), false); err != nil {
+		if err := importData(codex, out, "rule.md", []byte("built\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := Build(codex, false); err != nil {
@@ -3623,10 +3208,10 @@ func TestCheckOutputsUnderChecksToolsOnlyForSelectedFragments(t *testing.T) {
 	secondDir := filepath.Join(root, "two")
 	first := filepath.Join(firstDir, "CLAUDE.md")
 	second := filepath.Join(secondDir, "CLAUDE.md")
-	if err := importData(codex, first, "first.md", []byte("first\n"), false); err != nil {
+	if err := importData(codex, first, "first.md", []byte("first\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, second, "second.md", []byte("second\n"), false); err != nil {
+	if err := importData(codex, second, "second.md", []byte("second\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3677,10 +3262,10 @@ func TestCheckOutputsUnderRejectsBrokenSelectedManifests(t *testing.T) {
 			foreignDir := filepath.Join(root, "other")
 			selectedOut := filepath.Join(selectedDir, "CLAUDE.md")
 			foreignOut := filepath.Join(foreignDir, "CLAUDE.md")
-			if err := importData(codex, selectedOut, "project.md", []byte("selected\n"), false); err != nil {
+			if err := importData(codex, selectedOut, "project.md", []byte("selected\n")); err != nil {
 				t.Fatal(err)
 			}
-			if err := importData(codex, foreignOut, "other.md", []byte("foreign\n"), false); err != nil {
+			if err := importData(codex, foreignOut, "other.md", []byte("foreign\n")); err != nil {
 				t.Fatal(err)
 			}
 			if err := Build(codex, false); err != nil {
@@ -3745,7 +3330,7 @@ func TestCheckOutputsUnderChecksHeaderDraftDeletedOutputAndSymlinkTarget(t *test
 		codex := t.TempDir()
 		outDir := t.TempDir()
 		out := filepath.Join(outDir, "CLAUDE.md")
-		if err := importData(codex, out, "header.md", []byte("body\n"), false); err != nil {
+		if err := importData(codex, out, "header.md", []byte("body\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := setManifestHeader(codex, "header.md", true); err != nil {
@@ -3762,7 +3347,7 @@ func TestCheckOutputsUnderChecksHeaderDraftDeletedOutputAndSymlinkTarget(t *test
 		codex := t.TempDir()
 		outDir := t.TempDir()
 		out := filepath.Join(outDir, "CLAUDE.md")
-		if err := importData(codex, out, "draft.md", []byte("body\n"), false); err != nil {
+		if err := importData(codex, out, "draft.md", []byte("body\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := Build(codex, false); err != nil {
@@ -3783,7 +3368,7 @@ func TestCheckOutputsUnderChecksHeaderDraftDeletedOutputAndSymlinkTarget(t *test
 		codex := t.TempDir()
 		outDir := t.TempDir()
 		out := filepath.Join(outDir, "CLAUDE.md")
-		if err := importData(codex, out, "deleted.md", []byte("body\n"), false); err != nil {
+		if err := importData(codex, out, "deleted.md", []byte("body\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := Build(codex, false); err != nil {
@@ -3809,7 +3394,7 @@ func TestCheckOutputsUnderChecksHeaderDraftDeletedOutputAndSymlinkTarget(t *test
 		}
 		target := filepath.Join(targetDir, "CLAUDE.md")
 		link := filepath.Join(linkDir, "CLAUDE.md")
-		if err := importData(codex, link, "linked.md", []byte("initial\n"), false); err != nil {
+		if err := importData(codex, link, "linked.md", []byte("initial\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := Build(codex, false); err != nil {
@@ -3840,7 +3425,7 @@ func TestCheckOutputsUnderReportsMissingSelectedFragment(t *testing.T) {
 	codex := t.TempDir()
 	outDir := t.TempDir()
 	out := filepath.Join(outDir, "CLAUDE.md")
-	if err := importData(codex, out, "missing.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "missing.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3893,7 +3478,7 @@ func TestCheckOutputsUnderRejectsStaged(t *testing.T) {
 func TestReviewCheckReportsDiskOutputDrift(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "check.md", []byte("built\n"), false); err != nil {
+	if err := importData(codex, out, "check.md", []byte("built\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3911,7 +3496,7 @@ func TestReviewBuildRefusesDanglingOutputSymlink(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "out.md")
 	target := filepath.Join(dir, "missing.md")
-	if err := importData(codex, out, "dangling.md", []byte("new\n"), false); err != nil {
+	if err := importData(codex, out, "dangling.md", []byte("new\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, out); err != nil {
@@ -3928,7 +3513,7 @@ func TestReviewBuildRefusesDanglingOutputSymlink(t *testing.T) {
 func TestReviewBuildRequiresBuiltHash(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "legacy.md", []byte("original\n"), false); err != nil {
+	if err := importData(codex, out, "legacy.md", []byte("original\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifestPath := filepath.Join(codex, "manifest", codexKey("legacy.md")+".yaml")
@@ -3954,7 +3539,7 @@ func TestReviewBuildRequiresBuiltHash(t *testing.T) {
 func TestReviewDraftNeedsExplicitDirectory(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "boundary.md", []byte("# One\na\n\n# Two\nb\n"), false); err != nil {
+	if err := importData(codex, out, "boundary.md", []byte("# One\na\n\n# Two\nb\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -3972,7 +3557,7 @@ func TestReviewStagedReportsGitLookupFailures(t *testing.T) {
 		cwd := t.TempDir()
 		out := filepath.Join(cwd, "out.md")
 		codex := t.TempDir()
-		if err := importData(codex, out, "out.md", []byte("body\n"), false); err != nil {
+		if err := importData(codex, out, "out.md", []byte("body\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := Build(codex, false); err != nil {
@@ -3995,7 +3580,7 @@ func TestReviewStagedReportsGitLookupFailures(t *testing.T) {
 		repo := t.TempDir()
 		out := filepath.Join(repo, "out.md")
 		codex := filepath.Join(repo, "cx")
-		if err := importData(codex, out, "out.md", []byte("body\n"), false); err != nil {
+		if err := importData(codex, out, "out.md", []byte("body\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := Build(codex, false); err != nil {
@@ -4034,7 +3619,7 @@ func TestReviewStagedUsesCurrentRepository(t *testing.T) {
 	if err := os.WriteFile(out, []byte("indexed\n"), fileMode); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, out, "out.md", []byte("indexed\n"), false); err != nil {
+	if err := importData(codex, out, "out.md", []byte("indexed\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -4075,7 +3660,7 @@ func TestReviewStagedUsesCurrentRepository(t *testing.T) {
 func TestReviewAbsorbBoundaryPreservesFragments(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "boundary.md", []byte("# One\na\n\n# Two\nb\n"), false); err != nil {
+	if err := importData(codex, out, "boundary.md", []byte("# One\na\n\n# Two\nb\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -4102,7 +3687,7 @@ func TestReviewAbsorbBoundaryWithLineCountChangePreservesFragments(t *testing.T)
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
 	original := []byte("# One\nalpha\nalpha2\n\n# Two\nbeta\n")
-	if err := importData(codex, out, "boundary-insert.md", original, false); err != nil {
+	if err := importData(codex, out, "boundary-insert.md", original); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -4133,7 +3718,7 @@ func TestReviewAbsorbBoundaryWithLineCountChangePreservesFragments(t *testing.T)
 func TestReviewDraftTextInBodyDoesNotWarn(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "draft-body.md", []byte("draft: true\n"), false); err != nil {
+	if err := importData(codex, out, "draft-body.md", []byte("draft: true\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -4248,7 +3833,7 @@ func TestStagedChecksOnlyCommittedOutputs(t *testing.T) {
 	a := filepath.Join(repo, "a.md")
 	b := filepath.Join(repo, "b.md")
 	for _, f := range []string{a, b} {
-		if err := importData(codex, f, filepath.Base(f), []byte("body "+filepath.Base(f)+"\n"), false); err != nil {
+		if err := importData(codex, f, filepath.Base(f), []byte("body "+filepath.Base(f)+"\n")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -4373,7 +3958,7 @@ func stagedRepo(t *testing.T) (repo, codex string, git func(...string) error) {
 	repo = t.TempDir()
 	codex = filepath.Join(repo, "cx")
 	for _, n := range []string{"a.md", "b.md"} {
-		if err := importData(codex, filepath.Join(repo, n), n, []byte("# "+n+"\nbody\n"), false); err != nil {
+		if err := importData(codex, filepath.Join(repo, n), n, []byte("# "+n+"\nbody\n")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -4521,7 +4106,7 @@ func TestStagedNestedRepoOutputReadFromDisk(t *testing.T) {
 		t.Fatalf("git init nested: %s %v", out, err)
 	}
 	out := filepath.Join(nested, "AGENTS.md")
-	if err := importData(codex, out, "p/AGENTS.md", []byte("# P\n"), false); err != nil {
+	if err := importData(codex, out, "p/AGENTS.md", []byte("# P\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -4579,7 +4164,7 @@ func TestStagedReadsManifestFromIndex(t *testing.T) {
 }
 
 // Ревью: манифест удалён только с диска или только из индекса, битый манифест в коммите,
-// refresh с удалёнными фрагментами, удаление фрагмента при кодексе через симлинк, маркер при разных формах пути,
+// удаление фрагмента при кодексе через симлинк, маркер при разных формах пути,
 // подсказка про неиндексированный фрагмент.
 func manifestOf(t *testing.T, codex, out string) string {
 	t.Helper()
@@ -4642,25 +4227,6 @@ func TestStagedInvalidManifestRejected(t *testing.T) {
 	t.Fatalf("staged invalid-manifest line missing from error: %v", err)
 }
 
-func TestStagedRefreshWithDeletedFragmentsPasses(t *testing.T) {
-	repo, codex, git := stagedRepo(t)
-	out := filepath.Join(repo, "a.md")
-	data := []byte("# a.md renamed\nother body\n")
-	mustWrite(t, out, data)
-	if err := importData(codex, out, "a.md", data, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := Build(codex, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := git("add", "-A", "cx", "a.md"); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkIn(t, repo, codex); err != nil {
-		t.Fatalf("a regular refresh (old fragments deleted) must pass: %v", err)
-	}
-}
-
 func TestStagedFragmentRemovalViaSymlinkedCodex(t *testing.T) {
 	repo, codex, git := stagedRepo(t)
 	link := repo + ".link"
@@ -4694,7 +4260,7 @@ func TestHeaderTildeBuild(t *testing.T) {
 	t.Setenv("HOME", home)
 	codex := filepath.Join(home, "codex")
 	out := filepath.Join(home, "out.md")
-	if err := importData(codex, out, "out.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "out.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(codex, "out.md", true); err != nil {
@@ -4728,7 +4294,7 @@ func TestHeaderTildeOldForm(t *testing.T) {
 	t.Setenv("HOME", home)
 	codex := filepath.Join(home, "codex")
 	out := filepath.Join(home, "out.md")
-	if err := importData(codex, out, "out.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "out.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(codex, "out.md", true); err != nil {
@@ -4821,7 +4387,13 @@ func twoPartRepo(t *testing.T) (repo, codex string, git func(...string) error, f
 	out := filepath.Join(repo, "a.md")
 	data := []byte("# A\none\n\n## B\ntwo\n")
 	mustWrite(t, out, data)
-	if err := importData(codex, out, "a.md", data, true); err != nil {
+	if err := os.Remove(manifestOf(t, codex, "a.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(codex, "frag", "a.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ImportWithOptions(codex, out, ImportOptions{Home: repo}); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -4900,7 +4472,7 @@ func TestStagedHintNamesOnlyChangedFragment(t *testing.T) {
 	if err = Build(codex, false); err != nil {
 		t.Fatal(err)
 	}
-	if err = git("add", "a.md"); err != nil {
+	if err = git("add", manifestOf(t, codex, "a.md"), "a.md"); err != nil {
 		t.Fatal(err)
 	}
 	err = checkIn(t, repo, codex)
@@ -4953,7 +4525,7 @@ func TestBuildCheckNoHeaderRelativeCodex(t *testing.T) {
 	data := []byte("# A\nalpha\n")
 	mustWrite(t, out, data)
 	codex := filepath.Join(dir, "cx")
-	if err := importData(codex, out, "a.md", data, false); err != nil {
+	if err := importData(codex, out, "a.md", data); err != nil {
 		t.Fatal(err)
 	}
 	m := manifestOf(t, codex, "a.md")
@@ -4990,7 +4562,7 @@ func TestStagedMissingFragmentAdvice(t *testing.T) {
 func TestAbsorbRefusesFragmentDriftUntilForced(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "built.md")
-	if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n"), false); err != nil {
+	if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -5035,7 +4607,7 @@ func TestAbsorbRefusesFragmentDriftUntilForced(t *testing.T) {
 func TestAbsorbRefusesFragmentOnlyDrift(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "built.md")
-	if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n"), false); err != nil {
+	if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -5073,7 +4645,7 @@ func TestAbsorbRefusesFragmentOnlyDrift(t *testing.T) {
 func TestAbsorbAcceptsFileEqualToCurrentBuild(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "built.md")
-	if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n"), false); err != nil {
+	if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -5107,7 +4679,7 @@ func TestAbsorbAcceptsFileEqualToCurrentBuild(t *testing.T) {
 func TestAbsorbRefusesFragmentDriftWithoutBuiltHash(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "built.md")
-	if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n"), false); err != nil {
+	if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -5147,7 +4719,7 @@ func TestCheckBuiltDiffersRecommendations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			codex := t.TempDir()
 			out := filepath.Join(t.TempDir(), "built.md")
-			if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n"), false); err != nil {
+			if err := importData(codex, out, "built.md", []byte("alpha\nbeta\n")); err != nil {
 				t.Fatal(err)
 			}
 			if err := Build(codex, false); err != nil {
@@ -5199,7 +4771,7 @@ func TestHeaderTildeCodexArgument(t *testing.T) {
 	codex := filepath.Join(home, "codex")
 	project := filepath.Join(home, "project")
 	out := filepath.Join(project, "CLAUDE.md")
-	if err := importData(codex, out, "out.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "out.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := setManifestHeader(codex, "out.md", true); err != nil {

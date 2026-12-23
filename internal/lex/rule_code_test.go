@@ -15,7 +15,7 @@ func ruleCodeFixture(t *testing.T) (string, string, string, string) {
 	root := t.TempDir()
 	codex, out := filepath.Join(root, "codex"), filepath.Join(root, "out.md")
 	body := []byte("first rule\n\nsecond rule\n")
-	if err := importData(codex, out, "rules.md", body, false); err != nil {
+	if err := importData(codex, out, "rules.md", body); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, out, body)
@@ -48,6 +48,47 @@ func TestRuleCodeSilent(t *testing.T) {
 	w, err := CheckWithWarnings(codex, CheckOptions{})
 	if err != nil || len(w) != 0 {
 		t.Fatalf("warnings %v, error %v", w, err)
+	}
+}
+
+func TestCodeConfirmMissingFragmentReportsPath(t *testing.T) {
+	codex, _, _, _ := ruleCodeFixture(t)
+	fragment := filepath.Join(codex, "frag", "missing.md")
+	err := ConfirmCodeLinks(codex, fragment)
+	if err == nil || !strings.Contains(err.Error(), fragment) {
+		t.Fatalf("code-confirm error = %v, want missing fragment path", err)
+	}
+}
+
+func TestCodeConfirmAcceptsRelativeFragmentPath(t *testing.T) {
+	codex, _, frag, card := ruleCodeFixture(t)
+	linkRule(t, codex, frag, card)
+	rel, err := filepath.Rel(filepath.Join(codex, "frag"), frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ConfirmCodeLinks(codex, rel); err != nil {
+		t.Fatalf("code-confirm relative path: %v", err)
+	}
+}
+
+func TestCodeConfirmRejectsFragmentOutsideCodex(t *testing.T) {
+	codex, _, _, _ := ruleCodeFixture(t)
+	outside := filepath.Join(t.TempDir(), "fragment.md")
+	err := ConfirmCodeLinks(codex, outside)
+	if err == nil || !strings.Contains(err.Error(), "fragment must be inside codex/frag") || !strings.Contains(err.Error(), outside) {
+		t.Fatalf("code-confirm error = %v; want path refusal", err)
+	}
+}
+
+func TestSaveLostCodeLinksWithoutLinksDoesNothing(t *testing.T) {
+	codex := t.TempDir()
+	old := preservedFragmentHeader{id: "rules.md/fragment-1", header: []byte("---\nid: rules.md/fragment-1\nцель: \nоснование: \nснять_когда: \n---\n")}
+	if err := saveLostCodeLinks(codex, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(lostCodePath(codex)); !os.IsNotExist(err) {
+		t.Fatalf("lost code links file exists, stat error = %v", err)
 	}
 }
 
@@ -96,7 +137,7 @@ func hasHeaderFindingLine(warnings []string, path, finding string) bool {
 func TestIndentedRecordMarkerKeepsPreviousClassification(t *testing.T) {
 	codex := filepath.Join(t.TempDir(), "codex")
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "out.md", []byte("body\n"), false); err != nil {
+	if err := importData(codex, out, "out.md", []byte("body\n")); err != nil {
 		t.Fatal(err)
 	}
 	m := mustReadManifest(t, manifestOf(t, codex, "out.md"))
@@ -321,10 +362,10 @@ func TestRuleRecord(t *testing.T) {
 	if bytes.Contains(b, []byte("secret record")) {
 		t.Fatal("record built")
 	}
-	if err := importData(codex, out, "rules.md", []byte("first rule\n\nsecond rule\n\nthird rule\n"), true); err != nil {
+	mustWrite(t, out, []byte("first rule\n\nsecond rule\n\nthird rule\n"))
+	if err := Absorb(codex, out, AbsorbOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, out, []byte("first rule\n\nsecond rule\n\nthird rule\n"))
 	root := filepath.Dir(codex)
 	for _, args := range [][]string{{"init", "-q"}, {"add", "."}} {
 		cmd := exec.Command("git", args...)
@@ -376,29 +417,6 @@ func TestRuleRecordNotFromRemoval(t *testing.T) {
 	}
 }
 
-func TestRuleCodeRefresh(t *testing.T) {
-	codex, out, frag, card := ruleCodeFixture(t)
-	linkRule(t, codex, frag, card)
-	if err := importData(codex, out, "rules.md", []byte("insert\n\nfirst rule\n\nsecond rule\n"), true); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(frag)
-	if err != nil {
-		t.Fatal(err)
-	}
-	links, hash := codeLinks(b)
-	if len(links) != 1 || links[0].Hash == "" || hash == "" {
-		t.Fatalf("lost link %v %q", links, hash)
-	}
-	if err := importData(codex, out, "rules.md", []byte("insert\n\nsecond rule\n"), true); err != nil {
-		t.Fatal(err)
-	}
-	debt, err := CodeDebt(codex)
-	if err != nil || len(debt) != 1 || !strings.Contains(debt[0], card) || !strings.Contains(debt[0], "first-rule") {
-		t.Fatalf("debt %v %v", debt, err)
-	}
-}
-
 func TestRuleCodeDebt(t *testing.T) {
 	codex, _, frag, card := ruleCodeFixture(t)
 	linkRule(t, codex, frag, card)
@@ -410,62 +428,6 @@ func TestRuleCodeDebt(t *testing.T) {
 	debt, err = CodeDebt(codex)
 	if err != nil || len(debt) != 1 || !strings.Contains(debt[0], frag) || !strings.Contains(debt[0], card) {
 		t.Fatalf("debt %v %v", debt, err)
-	}
-}
-
-func TestRuleCodeDebtRestored(t *testing.T) {
-	codex, out, frag, card := ruleCodeFixture(t)
-	linkRule(t, codex, frag, card)
-	linked, err := os.ReadFile(frag)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range 2 {
-		if err := importData(codex, out, "rules.md", []byte("second rule\n"), true); err != nil {
-			t.Fatal(err)
-		}
-		debt, err := CodeDebt(codex)
-		if err != nil || len(debt) != 1 || !strings.Contains(debt[0], card) {
-			t.Fatalf("refresh %d: debt %v, error %v", i, debt, err)
-		}
-		if err := importData(codex, out, "rules.md", []byte("first rule\n\nsecond rule\n"), true); err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			mustWrite(t, frag, linked)
-			mp := filepath.Join(codex, "manifest", "rules.md.yaml")
-			m, err := readManifest(mp)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m.fragmentHashes["rules.md/first-rule-1"] = sha(linked)
-			if err := writeManifest(mp, m, m.links); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	linkRule(t, codex, frag, card)
-	debt, err := CodeDebt(codex)
-	if err != nil || len(debt) != 0 {
-		t.Fatalf("confirmed: debt %v, error %v", debt, err)
-	}
-}
-
-func TestRuleCodeDebtRestoredDifferentFragment(t *testing.T) {
-	codex, out, frag, card := ruleCodeFixture(t)
-	linkRule(t, codex, frag, card)
-	if err := importData(codex, out, "rules.md", []byte("rewritten rule\n\nsecond rule\n"), true); err != nil {
-		t.Fatal(err)
-	}
-	debt, err := CodeDebt(codex)
-	if err != nil || len(debt) != 1 || !strings.Contains(debt[0], card) {
-		t.Fatalf("lost: debt %v, error %v", debt, err)
-	}
-	newFrag := filepath.Join(codex, "frag", "rules.md", "rewritten-rule-1.md")
-	linkRule(t, codex, newFrag, card)
-	debt, err = CodeDebt(codex)
-	if err != nil || len(debt) != 0 {
-		t.Fatalf("confirmed on a different fragment: debt %v, error %v", debt, err)
 	}
 }
 

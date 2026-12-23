@@ -13,7 +13,7 @@ func purposeFixture(t *testing.T, input string) (string, string, string, manifes
 	t.Helper()
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.md")
-	if err := importData(codex, out, "out.md", []byte(input), false); err != nil {
+	if err := importData(codex, out, "out.md", []byte(input)); err != nil {
 		t.Fatal(err)
 	}
 	mp := filepath.Join(codex, "manifest", "out.md.yaml")
@@ -144,7 +144,7 @@ func TestPurposeChecks(t *testing.T) {
 func TestPurposeManifestDisablesOneOutput(t *testing.T) {
 	codex, disabledOut, disabledMP, disabled := purposeFixture(t, "- disabled rule\n")
 	enabledOut := filepath.Join(t.TempDir(), "enabled.md")
-	if err := importData(codex, enabledOut, "enabled.md", []byte("- enabled rule\n"), false); err != nil {
+	if err := importData(codex, enabledOut, "enabled.md", []byte("- enabled rule\n")); err != nil {
 		t.Fatal(err)
 	}
 	enabledMP := filepath.Join(codex, "manifest", "enabled.md.yaml")
@@ -198,16 +198,7 @@ func TestPurposeManifestDisablesOneOutput(t *testing.T) {
 	if !strings.Contains(string(manifestData), "purpose: false\n") {
 		t.Fatalf("build did not preserve purpose setting in manifest: %s", manifestData)
 	}
-	if err := importData(codex, disabledOut, "out.md", []byte(edited+"\n"), true); err != nil {
-		t.Fatalf("refresh without a purpose line: %v", err)
-	}
-	manifestData, err = os.ReadFile(disabledMP)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(manifestData), "purpose: false\n") {
-		t.Fatalf("refresh did not preserve purpose setting in manifest: %s", manifestData)
-	}
+
 }
 
 func TestCheckWarnsAndPassesWhenPurposeLineRemainsAfterDisablingPrinting(t *testing.T) {
@@ -268,9 +259,7 @@ func TestPurposeRollback(t *testing.T) {
 	if err := Absorb(c, out, AbsorbOptions{}); err == nil {
 		t.Fatal("absorb accepted stale purpose")
 	}
-	if err := importData(c, out, "out.md", []byte(purposeRead(t, out)), true); err == nil {
-		t.Fatal("refresh accepted stale purpose")
-	}
+
 	if err := Build(c, false); err != nil {
 		t.Fatal(err)
 	}
@@ -279,29 +268,10 @@ func TestPurposeRollback(t *testing.T) {
 	}
 }
 
-func TestPurposeRefresh(t *testing.T) {
-	c, out, mp, m := purposeFixture(t, "- one\n- two\n")
-	purposeFragment(t, c, mp, m, 0, "reason")
-	purposeSet(t, c, true)
-	if err := Build(c, false); err != nil {
-		t.Fatal(err)
-	}
-	data := []byte(strings.Replace(purposeRead(t, out), "- one", "- changed", 1))
-	if err := os.WriteFile(out, data, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := importData(c, out, "out.md", data, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := Build(c, true); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestPurposeStaged(t *testing.T) {
 	root := t.TempDir()
 	c, out := filepath.Join(root, "codex"), filepath.Join(root, "out.md")
-	if err := importData(c, out, "out.md", []byte("- one\n"), false); err != nil {
+	if err := importData(c, out, "out.md", []byte("- one\n")); err != nil {
 		t.Fatal(err)
 	}
 	mp := filepath.Join(c, "manifest", "out.md.yaml")
@@ -343,24 +313,6 @@ func TestPurposeStaged(t *testing.T) {
 	git("add", ".")
 	purposeSet(t, c, false)
 	if _, err := CheckWithWarnings(c, CheckOptions{Staged: true}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPurposeQuotes(t *testing.T) {
-	c, out, mp, m := purposeFixture(t, "Rule (пользователь 03.02: «word»).\n")
-	purposeFragment(t, c, mp, m, 0, "reason")
-	purposeSet(t, c, true)
-	if err := Build(c, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := QuotesToBasis(c, QuotesToBasisOptions{Apply: true, Report: filepath.Join(t.TempDir(), "report.json")}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(purposeRead(t, out), purposeMarker+"reason") {
-		t.Fatal("purpose lost")
-	}
-	if _, err := CheckWithWarnings(c, CheckOptions{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -449,117 +401,5 @@ func TestPurposeDuplicate(t *testing.T) {
 	purposeSet(t, c, false)
 	if err := Build(c, false); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestPurposeRefreshMissing(t *testing.T) {
-	c, out, mp, m := purposeFixture(t, "- one\n")
-	purposeFragment(t, c, mp, m, 0, "reason")
-	purposeSet(t, c, true)
-	before := treeBytes(t, c)
-	if err := importData(c, out, "out.md", []byte("- one\n"), true); err == nil || !strings.Contains(err.Error(), "цель") {
-		t.Fatalf("refresh: %v", err)
-	}
-	if after := treeBytes(t, c); !bytes.Equal(before, after) {
-		t.Fatal("failed refresh changed codex")
-	}
-}
-
-func purposeManualID(t *testing.T, c, mp string, m manifest) manifest {
-	t.Helper()
-	old := m.parts[0]
-	newID := "out.md/manual-id"
-	oldPath := filepath.Join(c, "frag", filepath.FromSlash(old)+".md")
-	newPath := filepath.Join(c, "frag", filepath.FromSlash(newID)+".md")
-	raw := []byte(strings.Replace(purposeRead(t, oldPath), "id: "+old, "id: "+newID, 1))
-	if err := os.WriteFile(newPath, raw, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(oldPath); err != nil {
-		t.Fatal(err)
-	}
-	m.parts[0] = newID
-	delete(m.fragmentHashes, old)
-	m.fragmentHashes[newID] = sha(raw)
-	if err := writeManifest(mp, m, m.links); err != nil {
-		t.Fatal(err)
-	}
-	return m
-}
-
-func TestPurposeRefreshManualID(t *testing.T) {
-	c, out, mp, m := purposeFixture(t, "- one\n- two\n")
-	purposeFragment(t, c, mp, m, 0, "reason")
-	purposeManualID(t, c, mp, m)
-	purposeSet(t, c, true)
-	if err := Build(c, false); err != nil {
-		t.Fatal(err)
-	}
-	data := []byte(strings.Replace(purposeRead(t, out), "- one", "- changed", 1))
-	if err := os.WriteFile(out, data, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := importData(c, out, "out.md", data, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := Build(c, true); err != nil {
-		t.Fatal(err)
-	}
-	updated, err := readManifest(mp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fragment := purposeRead(t, filepath.Join(c, "frag", filepath.FromSlash(updated.parts[0])+".md"))
-	if !strings.Contains(fragment, "цель: reason\n") || strings.Contains(fragment, purposeMarker) {
-		t.Fatalf("bad fragment %q", fragment)
-	}
-}
-
-func TestPurposeRefreshManualIDAndMissingHash(t *testing.T) {
-	c, out, mp, m := purposeFixture(t, "- one\n- two\n")
-	purposeFragment(t, c, mp, m, 0, "reason")
-	m = purposeManualID(t, c, mp, m)
-	delete(m.fragmentHashes, m.parts[0])
-	if err := writeManifest(mp, m, m.links); err != nil {
-		t.Fatal(err)
-	}
-	purposeSet(t, c, true)
-	if err := Build(c, false); err != nil {
-		t.Fatal(err)
-	}
-	data := []byte(strings.Replace(purposeRead(t, out), "- one", "- changed", 1))
-	if err := os.WriteFile(out, data, 0644); err != nil {
-		t.Fatal(err)
-	}
-	before := treeBytes(t, c)
-	err := importData(c, out, "out.md", data, true)
-	if err == nil || !strings.Contains(err.Error(), m.parts[0]) || !strings.Contains(err.Error(), "fragment body was edited") {
-		t.Fatalf("refresh without fragment hash: %v", err)
-	}
-	if after := treeBytes(t, c); !bytes.Equal(before, after) {
-		t.Fatal("failed refresh changed manifest or fragments")
-	}
-}
-
-func TestPurposeRefreshAmbiguousGoal(t *testing.T) {
-	c, out, mp, m := purposeFixture(t, "- one\n- two\n")
-	purposeFragment(t, c, mp, m, 0, "same reason")
-	purposeFragment(t, c, mp, m, 1, "same reason")
-	purposeSet(t, c, true)
-	if err := Build(c, false); err != nil {
-		t.Fatal(err)
-	}
-	data := strings.Replace(purposeRead(t, out), "- one\n", "- changed one\n", 1)
-	data = strings.Replace(data, "- two\n", "- changed two\n", 1)
-	if err := os.WriteFile(out, []byte(data), 0644); err != nil {
-		t.Fatal(err)
-	}
-	before := treeBytes(t, c)
-	err := importData(c, out, "out.md", []byte(data), true)
-	if err == nil || !strings.Contains(err.Error(), "ambiguous цель") {
-		t.Fatalf("refresh with ambiguous purpose: %v", err)
-	}
-	if after := treeBytes(t, c); !bytes.Equal(before, after) {
-		t.Fatal("failed refresh changed manifest or fragments")
 	}
 }

@@ -3,6 +3,7 @@ package lex
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,7 @@ func ticketFixture(t *testing.T, input string) (string, string, manifest) {
 	root := t.TempDir()
 	codex := filepath.Join(root, "codex")
 	out := filepath.Join(root, "rules.md")
-	if err := importData(codex, out, "rules.md", []byte(input), false); err != nil {
+	if err := importData(codex, out, "rules.md", []byte(input)); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -49,7 +50,7 @@ func TestAbsorbHeaderLossTicketMerge(t *testing.T) {
 	if !errors.Is(err, errAbsorbHeaderLoss) {
 		t.Fatalf("merge refusal = %v", err)
 	}
-	if !mapsEqual(before, writerFileHashes(t, codex)) {
+	if !maps.Equal(before, writerFileHashes(t, codex)) {
 		t.Fatal("refusal changed codex")
 	}
 }
@@ -125,7 +126,7 @@ func TestAbsorbHeaderLossTicketPermutation(t *testing.T) {
 			if shared {
 				copyOut := filepath.Join(filepath.Dir(out), "copy.md")
 				mustWrite(t, copyOut, []byte("- Читай.\n\n"))
-				if err := importData(codex, copyOut, "copy.md", []byte("- Читай.\n\n"), false); err != nil {
+				if err := importData(codex, copyOut, "copy.md", []byte("- Читай.\n\n")); err != nil {
 					t.Fatal(err)
 				}
 				mp := manifestOf(t, codex, "copy.md")
@@ -147,7 +148,7 @@ func TestAbsorbHeaderLossTicketPermutation(t *testing.T) {
 			if !errors.Is(err, errAbsorbPermutation) || !strings.HasSuffix(err.Error(), "absorb refused: full permutation") {
 				t.Fatalf("permutation refusal = %v", err)
 			}
-			if !mapsEqual(before, writerFileHashes(t, codex)) {
+			if !maps.Equal(before, writerFileHashes(t, codex)) {
 				t.Fatal("refusal changed codex")
 			}
 		})

@@ -12,7 +12,7 @@ func TestRuleWarningSummaryCountsEachWarningKind(t *testing.T) {
 	root := t.TempDir()
 	codex, output := filepath.Join(root, "codex"), filepath.Join(root, "rules.md")
 	body := []byte("Правило о хранении ящиков.\n\nПравило о поливе теплицы.\n\nПравило о маркировке грядок.\n")
-	if err := importData(codex, output, "rules.md", body, false); err != nil {
+	if err := importData(codex, output, "rules.md", body); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, output, body)

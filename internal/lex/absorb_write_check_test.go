@@ -3,6 +3,7 @@ package lex
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -47,7 +48,7 @@ func TestAbsorbRefusesReadOnlyFilesBeforeWriting(t *testing.T) {
 			if err := Absorb(codex, out, AbsorbOptions{Force: true}); !errors.Is(err, fs.ErrPermission) {
 				t.Errorf("absorb = %v; want a permission refusal", err)
 			}
-			if !mapsEqual(before, writerFileHashes(t, codex)) {
+			if !maps.Equal(before, writerFileHashes(t, codex)) {
 				t.Error("refused absorb changed codex files")
 			}
 		})
@@ -59,22 +60,14 @@ func TestCommandsDoNotOpenFIFOInFrag(t *testing.T) {
 	for name, run := range map[string]func(codex, out string) error{
 		"status": func(codex, out string) error { _, err := StatusWithHome(codex, filepath.Dir(codex)); return err },
 		"check":  func(codex, out string) error { _, err := CheckWithWarnings(codex, CheckOptions{}); return err },
-		"refresh": func(codex, out string) error {
-			return ImportWithOptions(codex, out, ImportOptions{Home: filepath.Dir(codex), Refresh: true})
-		},
 		"absorb": func(codex, out string) error { return Absorb(codex, out, AbsorbOptions{}) },
 		"import": func(codex, _ string) error {
 			fresh := filepath.Join(filepath.Dir(codex), "loose")
 			if err := os.WriteFile(fresh, []byte("- Стой.\n"), 0o644); err != nil {
 				return err
 			}
-			err := ImportWithOptions(codex, fresh, ImportOptions{Home: filepath.Dir(codex)})
-			if !errors.Is(err, errSpecialFragment) {
-				t.Errorf("import over a FIFO = %v; want %v", err, errSpecialFragment)
-			}
-			return nil
+			return ImportWithOptions(codex, fresh, ImportOptions{Home: filepath.Dir(codex)})
 		},
-		"confirm": func(codex, _ string) error { return ConfirmCodeLinks(codex, "rules.md/pipe.md") },
 		"listed": func(codex, out string) error {
 			path := overridePath(codex, mustReadManifest(t, manifestOf(t, codex, "rules.md")).parts[1])
 			if err := os.Remove(path); err != nil {
@@ -101,7 +94,7 @@ func TestCommandsDoNotOpenFIFOInFrag(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			mustWrite(t, out, []byte("- Читай.\n\n- Пиши вслух.\n"))
+			mustWrite(t, out, []byte("- Читай вслух.\n\n- Пиши вслух.\n"))
 			done := make(chan struct{})
 			go func() {
 				defer close(done)

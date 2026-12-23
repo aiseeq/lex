@@ -131,89 +131,35 @@ func assertTwoPassAdvice(t *testing.T, err error, ids []string) {
 }
 
 func TestSharedDropAdvisesTwoPasses(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		paragraphs []string
-		refresh    bool
-	}{
-		{name: "absorb"},
-		{name: "refresh own boundary branch", refresh: true},
-		{name: "absorb multiple", paragraphs: []string{"shared para", "second shared"}},
-		{name: "refresh multiple", paragraphs: []string{"shared para", "second shared"}, refresh: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			paragraphs := tc.paragraphs
-			if len(paragraphs) == 0 {
-				paragraphs = []string{"shared para"}
-			}
-			root, codex, outputs, ids := sharedDropFixture(t, paragraphs)
-			mustWrite(t, outputs["a.md"], []byte("x\n"))
-			var refusal error
-			if tc.refresh {
-				refusal = ImportWithOptions(codex, outputs["a.md"], ImportOptions{Refresh: true, Home: root})
-			} else {
-				refusal = Absorb(codex, outputs["a.md"], AbsorbOptions{DraftDir: codex})
-			}
-			assertTwoPassAdvice(t, refusal, ids)
-			if tc.refresh && (!strings.Contains(refusal.Error(), "and run `lex absorb` (CLI form: `lex absorb --codex ") || !strings.Contains(refusal.Error(), "for the first pass") || !strings.Contains(refusal.Error(), "then make the other edit and run `lex absorb` again")) {
-				t.Fatalf("refresh refusal lacks executable two-pass guidance: %v", refusal)
-			}
-			if !tc.refresh && (!strings.Contains(refusal.Error(), "run `lex absorb`") || !strings.Contains(refusal.Error(), "then make the other edit and run `lex absorb` again")) {
-				t.Fatalf("absorb refusal lost its two-pass guidance: %v", refusal)
-			}
-			if !tc.refresh && strings.Contains(refusal.Error(), "CLI form:") {
-				t.Fatalf("absorb advice unexpectedly has a CLI form annotation: %v", refusal)
-			}
-			if tc.refresh && !strings.Contains(refusal.Error(), "refresh would remove a fragment still used by") {
-				t.Fatalf("refresh refusal = %v; want refresh's shared-removal advice", refusal)
-			}
-			if tc.refresh && strings.Contains(refusal.Error(), "run `lex absorb --codex ") {
-				t.Fatalf("refresh refusal includes the redundant absorb command: %v", refusal)
-			}
-
-			// The first pass removes every shared paragraph; the second applies the other edit.
-			mustWrite(t, outputs["a.md"], []byte("# A\n"))
-			if err := Absorb(codex, outputs["a.md"], AbsorbOptions{}); err != nil {
-				t.Fatalf("first pass absorb: %v", err)
-			}
-			mustWrite(t, outputs["a.md"], []byte("x\n"))
-			if err := Absorb(codex, outputs["a.md"], AbsorbOptions{}); err != nil {
-				t.Fatalf("second pass absorb: %v", err)
-			}
-			if _, err := CheckWithWarnings(codex, CheckOptions{}); err != nil {
-				t.Fatalf("check after advised path: %v", err)
-			}
-		})
+	_, codex, outputs, ids := sharedDropFixture(t, []string{"shared para"})
+	mustWrite(t, outputs["a.md"], []byte("x\n"))
+	refusal := Absorb(codex, outputs["a.md"], AbsorbOptions{DraftDir: codex})
+	assertTwoPassAdvice(t, refusal, ids)
+	if strings.Contains(refusal.Error(), "CLI form:") {
+		t.Fatalf("absorb advice has an unnecessary CLI annotation: %v", refusal)
+	}
+	mustWrite(t, outputs["a.md"], []byte("# A\n"))
+	if err := Absorb(codex, outputs["a.md"], AbsorbOptions{}); err != nil {
+		t.Fatalf("first absorb pass: %v", err)
+	}
+	mustWrite(t, outputs["a.md"], []byte("x\n"))
+	if err := Absorb(codex, outputs["a.md"], AbsorbOptions{}); err != nil {
+		t.Fatalf("second absorb pass: %v", err)
+	}
+	if _, err := CheckWithWarnings(codex, CheckOptions{}); err != nil {
+		t.Fatalf("check after two absorb passes: %v", err)
 	}
 }
 
 func TestSharedDropAdviceRequiresWholeParagraphRemoval(t *testing.T) {
-	for _, refresh := range []bool{false, true} {
-		name := "absorb"
-		if refresh {
-			name = "refresh"
-		}
-		t.Run(name, func(t *testing.T) {
-			root, codex, outputs, _ := sharedDropFixture(t, []string{"shared para"})
-			edited := []byte("# A\n\nSHARED para\n")
-			mustWrite(t, outputs["a.md"], edited)
-			var err error
-			if refresh {
-				err = ImportWithOptions(codex, outputs["a.md"], ImportOptions{Refresh: true, Home: root})
-			} else {
-				err = Absorb(codex, outputs["a.md"], AbsorbOptions{DraftDir: codex})
-			}
-			if err == nil || strings.Contains(err.Error(), "first delete only") {
-				t.Fatalf("refusal should retain its prior text without two-pass advice: %v", err)
-			}
-			want := "shared fragment affects"
-			if refresh {
-				want = "refresh would edit a shared fragment"
-			}
-			if !strings.Contains(err.Error(), want) {
-				t.Fatalf("refusal = %v; want prior refusal containing %q", err, want)
-			}
-		})
+	_, codex, outputs, _ := sharedDropFixture(t, []string{"shared para"})
+	mustWrite(t, outputs["a.md"], []byte("# A\n\nSHARED para\n"))
+	err := Absorb(codex, outputs["a.md"], AbsorbOptions{DraftDir: codex})
+	if err == nil || strings.Contains(err.Error(), "first delete only") {
+		t.Fatalf("partial shared edit should keep its original refusal: %v", err)
+	}
+	if !strings.Contains(err.Error(), "shared fragment affects") {
+		t.Fatalf("refusal = %v; want shared-fragment conflict", err)
 	}
 }
 

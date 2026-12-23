@@ -15,7 +15,7 @@ func builtWithHeader(t *testing.T, original string) (dir, out, codex, manifest s
 	dir = t.TempDir()
 	out, codex = filepath.Join(dir, "a.md"), filepath.Join(dir, "cx")
 	mustWrite(t, out, []byte(original))
-	if err := importData(codex, out, "a.md", []byte(original), false); err != nil {
+	if err := importData(codex, out, "a.md", []byte(original)); err != nil {
 		t.Fatal(err)
 	}
 	manifest = manifestOf(t, codex, "a.md")

@@ -11,7 +11,7 @@ import (
 )
 
 // checkCodexFileWritable probes an existing file without changing its bytes.
-// Refresh uses it before its first write so a later permission error cannot
+// Absorb uses it before its first write so a later permission error cannot
 // leave already-written fragments or manifests out of sync.
 func checkCodexFileWritable(path string) error {
 	if specialFile(path) {

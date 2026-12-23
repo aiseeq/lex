@@ -30,7 +30,7 @@ func TestDecisionTextIsOrdinaryText(t *testing.T) {
 	root := t.TempDir()
 	codex := filepath.Join(root, "codex")
 	output := filepath.Join(root, "CLAUDE.md")
-	if err := importData(codex, output, "CLAUDE.md", []byte("Справка: decisions.md some-entry-name.\n"), false); err != nil {
+	if err := importData(codex, output, "CLAUDE.md", []byte("Справка: decisions.md some-entry-name.\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -244,10 +244,10 @@ func TestCheckOutputsUnderKnowsCodexSkills(t *testing.T) {
 	codex := filepath.Join(root, "codex")
 	skill := filepath.Join(root, "skills", "sample-process", "SKILL.md")
 	project := filepath.Join(root, "projects", "garden", "CLAUDE.md")
-	if err := importData(codex, skill, "skill.md", []byte("# Процесс\n- Правило.\n"), false); err != nil {
+	if err := importData(codex, skill, "skill.md", []byte("# Процесс\n- Правило.\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, project, "garden.md", []byte("# Кладовая\n- Взвесить тележку `cart` по `sample-process`.\n"), false); err != nil {
+	if err := importData(codex, project, "garden.md", []byte("# Кладовая\n- Взвесить тележку `cart` по `sample-process`.\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -286,7 +286,7 @@ func TestCheckOutputsUnderStillReportsAllTextRefConfigErrors(t *testing.T) {
 			root := t.TempDir()
 			codex := filepath.Join(root, "codex")
 			out := filepath.Join(root, "project", "CLAUDE.md")
-			if err := importData(codex, out, "sample.md", []byte("# Sample\n- Plain rule.\n"), false); err != nil {
+			if err := importData(codex, out, "sample.md", []byte("# Sample\n- Plain rule.\n")); err != nil {
 				t.Fatal(err)
 			}
 			if err := Build(codex, false); err != nil {
@@ -325,7 +325,7 @@ func TestStagedCheckFindsNewBrokenLinkInUnchangedFile(t *testing.T) {
 		"water.md":  "# Полив\n\n## Ночь\n\nТекст.\n",
 		"source.md": "См. [ночной полив](water.md#ночь).\n\nСм. [туман](water.md#туман).\n",
 	} {
-		if err := importData(codex, filepath.Join(repo, name), name, []byte(body), false); err != nil {
+		if err := importData(codex, filepath.Join(repo, name), name, []byte(body)); err != nil {
 			t.Fatal(err)
 		}
 	}

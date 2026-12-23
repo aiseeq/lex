@@ -20,7 +20,7 @@ func stagedWorktreeRepo(t *testing.T) (main, worktree, codex, output string, git
 		t.Fatal(err)
 	}
 	output = filepath.Join(main, "CLAUDE.md")
-	if err := importData(codex, output, "CLAUDE.md", []byte("# Guide\n\nOriginal instruction.\n"), false); err != nil {
+	if err := importData(codex, output, "CLAUDE.md", []byte("# Guide\n\nOriginal instruction.\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -81,7 +81,7 @@ func codexInsideProjectWorktree(t *testing.T) (string, string, string, func(stri
 		t.Fatal(err)
 	}
 	output := filepath.Join(main, "CLAUDE.md")
-	if err := importData(codex, output, "CLAUDE.md", []byte("# Guide\n\nOriginal instruction.\n"), false); err != nil {
+	if err := importData(codex, output, "CLAUDE.md", []byte("# Guide\n\nOriginal instruction.\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -142,7 +142,7 @@ func TestStagedWorktreeLinkHintNamesWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := filepath.Join(main, "CLAUDE.md")
-	if err := importData(codex, output, "CLAUDE.md", []byte("# Guide\n\nInstruction.\n"), false); err != nil {
+	if err := importData(codex, output, "CLAUDE.md", []byte("# Guide\n\nInstruction.\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifest, err := filepath.Glob(filepath.Join(codex, "manifest", "CLAUDE.md*.yaml"))
@@ -245,7 +245,7 @@ func TestStagedWorktreeSkipsNestedRepositoryOfMainCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := filepath.Join(nested, "NOTES.md")
-	if err := importData(codex, output, "NOTES.md", []byte("# Notes\n\nNested instruction.\n"), false); err != nil {
+	if err := importData(codex, output, "NOTES.md", []byte("# Notes\n\nNested instruction.\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {

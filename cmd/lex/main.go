@@ -49,7 +49,7 @@ type commandHelp struct {
 }
 
 var commandHelpTable = []commandHelp{
-	{"import", "--codex DIR [--refresh] FILE", "импортировать файл во фрагменты и манифест."},
+	{"import", "--codex DIR FILE", "импортировать новый файл во фрагменты и манифест."},
 	{"build", "--codex DIR [--check] [--force] [--no-header] [FILE]", "собрать файлы из манифестов."},
 	{"absorb", "--codex DIR [--shared] [--force] FILE", "перенести правку собранного файла во фрагменты."},
 	{"sub", "--codex DIR [-n N] OLD NEW FILE | --codex DIR -F SPEC FILE", "заменить точный текст в собранном файле правкой его фрагментов и пересобрать файл; вход как у sub: ровно N совпадений, всё или ничего."},
@@ -57,9 +57,6 @@ var commandHelpTable = []commandHelp{
 	{"status", "--codex DIR", "показать изменившиеся файлы и команды для них."},
 	{"code-debt", "--codex DIR [--drop TARGET]", "показать или удалить запись о долге ссылок на код."},
 	{"code-confirm", "--codex DIR FRAGMENT", "подтвердить ссылки фрагмента на код."},
-	{"quotes-to-basis", "--codex DIR --report FILE [--apply] [--outputs-under PATH] [--tree TREE]", "перенести цитаты в поле основания."},
-	{"override-confirm", "--codex DIR FRAGMENT", "подтвердить переопределения правил."},
-	{"override-count", "--codex DIR", "посчитать переопределения правил."},
 }
 
 func commandHelpLine(command commandHelp) string {
@@ -85,7 +82,7 @@ const guideText = `## Кодекс
 В манифесте отдельного файла укажи purpose: false, чтобы не печатать для него строки «Зачем».
 
 ## Статус
-lex status --codex <кодекс> показывает файл, который отличается от последней сборки или записанного источника. Если манифест содержит built_sha256, status сверяет с ним файл и текущую сборку; без built_sha256 сверяет файл с source_sha256, убирая шапку lex при header: true. Правку только во фрагментах status не показывает: её находит lex check. Если собранного файла нет или у изменённого файла не читается фрагмент, status называет причину и продолжает список. Если изменился только файл, при header: true подходит lex absorb. При header: false status предлагает lex import --refresh, если refresh перенесёт правку во фрагменты и пройдёт проверки; иначе — lex absorb. При прежнем числе фрагментов refresh отказывает до записи, если потерял бы непустую шапку без пары (кроме одних ссылок на код и их хешей), и в этом случае status сообщает причину без команды. Правь текст отдельно от вставки или удаления пунктов, иначе refresh может потерять шапку с предупреждением. Если файл и фрагменты разошлись, status называет обе команды: lex absorb --force сохраняет текст файла и теряет правки текста фрагментов, которых нет в файле; lex build --force сохраняет фрагменты и теряет правки файла. Код выхода: 0 — список пуст, 1 — в списке есть файлы или status не смог прочесть кодекс (тогда ошибка в stderr), 2 — ошибка вызова.
+lex status --codex <кодекс> показывает файл, который отличается от последней сборки или записанного источника. Если манифест содержит built_sha256, status сверяет с ним файл и текущую сборку; без built_sha256 сверяет файл с source_sha256, убирая шапку lex при header: true. Правку только во фрагментах status не показывает: её находит lex check. Если собранного файла нет или у изменённого файла не читается фрагмент, status называет причину и продолжает список. Для изменённого файла status предлагает lex absorb. Если файл и фрагменты разошлись, status называет обе команды: lex absorb --force сохраняет текст файла и теряет правки фрагментов, которых нет в файле; lex build --force сохраняет фрагменты и теряет правки файла. Код выхода: 0 — список пуст, 1 — в списке есть файлы или status не смог прочесть кодекс (тогда ошибка в stderr), 2 — ошибка вызова.
 
 ## Правка собранного файла
 Правь собранный файл командой lex sub --codex <кодекс> [-n N] OLD NEW <файл> или lex sub --codex <кодекс> -F SPEC <файл>: вход как у sub — точный текст, ровно N совпадений во всём файле (по умолчанию 1), всё или ничего; OLD, начинающийся с «-», пиши после --. lex sub находит каждое совпадение в файле, вносит правку в тот фрагмент, из которого собрана эта строка, и пересобирает файл. Правка в строке «Зачем: …» меняет поле цель фрагмента; совпадение на границе двух пунктов правит оба. После сборки файл обязан совпасть байт в байт с файлом, к которому та же замена применена напрямую; иначе lex sub ничего не меняет, выходит с кодом 1 и печатает в stderr причину и запасной путь. lex sub правит формулировки, а не состав пунктов: новый пункт, абзац или заголовок, удалённый пункт и текст, переехавший из одного пункта в другой, он не вносит — у каждого пункта свои поля, а lex sub их не создаёт и не переносит; для таких правок — запасной путь. Строку шапки lex и метку «Зачем:» lex sub не правит. Если правленый фрагмент общий, lex sub пересобирает и другие файлы из него и называет их в stdout; если в одном из них есть правка, которой нет во фрагментах, lex sub отказывает. Как build и absorb, lex sub печатает изменённые файлы кодекса и git add для репозитория конфигурации.
@@ -93,13 +90,6 @@ lex status --codex <кодекс> показывает файл, который 
 Запасной путь — когда lex sub отказал или правку не выразить заменой текста: правь собранный файл прямо в нём, затем выполни команду из его шапки: lex absorb --codex <кодекс> <файл>. При правке того же фрагмента absorb снимает draft: true и сохраняет остальные поля шапки. При угрозе потери шапки absorb отказывает до записи. С --force эти поля могут пропасть. Если absorb отказывает из-за правок фрагментов после сборки, запусти lex absorb --force --codex <кодекс> <файл>, чтобы сохранить файл, либо lex build --force --codex <кодекс> <файл>, чтобы сохранить фрагменты. Подсказка для общего фрагмента уже содержит --shared и называет другие файлы из него: их правки в нём, которых нет в этом файле, пропадут. Правку, пересекающую границу двух пунктов, и правку, после переноса которой сборка не дала бы тот же файл, absorb не переносит: сохраняет файл черновиком в <кодекс>/drafts и не меняет фрагменты; перенеси её оттуда вручную.
 
 После правки любым путём запусти lex check --codex <кодекс>; успешная проверка возвращает код 0.
-
-## Сбой записи при refresh
-lex import --refresh проверяет права до первой записи, но сбой посреди записи (нет места, предел размера файла, жёсткая ссылка внутри frag) оставляет кодекс записанным частично. Повтор команды этого не чинит: ссылки переопределяет остаются на прежних номерах. Чини снимком, снятым до refresh:
-1. До refresh: cp -a <кодекс> <кодекс>.before
-2. При ошибке устрани её причину и верни снимок: mv <кодекс> <кодекс>.failed && cp -a <кодекс>.before <кодекс>
-3. Повтори lex import --codex <кодекс> --refresh <файл>, затем lex build и lex check.
-Снимка нет — верни из git frag, manifest и code-link-debt.json; незакоммиченные правки кодекса при этом теряются, поэтому сначала сохрани копию кодекса. Если кодекс после снимка меняла другая сессия, перенеси её правки из <кодекс>.failed.
 
 ## Поля шапки фрагмента
 цель — зачем нужно правило; основание — источник или причина; снять_когда заполняют по надобности, только если известно, что сделает правило ненужным. У заголовков, шапок скиллов и пунктов с непустым вид цель и снять_когда пусты, а основание может хранить след правки: кто переписал пункт и по чьему слову. Поле вид помечает шаг, указатель или справку. lex check такие фрагменты правилами не считает; тип: правило вместе с непустым вид — предупреждение. Найди фрагмент пункта: grep -rl '<слова пункта>' <кодекс>/frag. После правки пересобери файл: lex build --codex <кодекс> <файл>. lex check предупреждает о правиле (поле тип: правило или непустое любое из полей цель, основание, снять_когда), у которого пусто цель или основание, о цитате пользователя в тексте фрагмента, о пересказе пункта в цели и о ссылках по положению на строку, пункт, абзац или раздел («выше», «ниже», предыдущий или следующий). Названные в кавычках или коде пункты и разделы не считаются ссылками по положению. Для каждого предложения пункта оценивается доля значимых основ цели, найденных в нём; берётся максимум. Порог — 0.5, совпасть должны как минимум две основы. Длина основы — первые 5 букв слова после снятия типичных русских окончаний (короткие слова не обрезаются). Это список кандидатов на просмотр, а не точный вердикт. Считает пункты без полей. Постоянное правило при заполненном снять_когда пишут как «не снимается — <почему одной фразой>»; lex check предупреждает о голом «не снимается», об общей причине без пояснения («суждение», «страховка», «кодом», «принцип»; и внутри значения: «<часть> не снимается: это страховка.») и о «не снимается, пока X» или «пока X — не снимается» — это условие снятия, его пишут голым условием X. Предупреждает и о фрагменте с шапкой и пустым текстом; если у такого фрагмента нет полей, а текст — одни пустые строки, это разделитель: перенеси пустую строку в соседний фрагмент, потом убери этот. В конец сводки добавляются «правил без цели: N; пунктов без полей: M; цель пересказывает пункт: K; ссылок по положению: L; постоянных правил: P, из них без причины: B, с общей причиной: G; «не снимается, пока»: U; пустых фрагментов: E; пустых разделителей: S». С --unmarked печатает пути таких пунктов; с --refs-only правила не проверяются и этой строки нет. Код выхода от этих предупреждений не меняется.
@@ -141,10 +131,9 @@ func flagValue(args []string, index *int, flag, description string) (string, err
 }
 
 type cliOptions struct {
-	command, codex, source, outputsUnder, tree, report, drop                   string
-	refresh, check, force, shared, staged, noHeader, refsOnly, unmarked, roles bool
-	applyQuotes                                                                bool
-	rawArgs                                                                    []string // sub: its arguments, read by parseSubArguments
+	command, codex, source, outputsUnder, tree, drop                  string
+	check, force, shared, staged, noHeader, refsOnly, unmarked, roles bool
+	rawArgs                                                           []string // sub: its arguments, read by parseSubArguments
 }
 
 func run(args []string) error {
@@ -229,10 +218,6 @@ func parseArguments(args []string) (cliOptions, error) {
 			if err := parseDrop(&opts, args, &i); err != nil {
 				return opts, err
 			}
-		case "--refresh":
-			opts.refresh = true
-		case "--apply":
-			opts.applyQuotes = true
 		case "--check":
 			opts.check = true
 		case "--force":
@@ -241,7 +226,7 @@ func parseArguments(args []string) (cliOptions, error) {
 			opts.shared = true
 		case "--staged":
 			opts.staged = true
-		case "--outputs-under", "--tree", "--report":
+		case "--outputs-under", "--tree":
 			value, err := flagValue(args, &i, arg, "a path")
 			if err != nil {
 				return opts, err
@@ -310,8 +295,6 @@ func setCheckPath(opts *cliOptions, flag, value string) {
 		opts.outputsUnder = value
 	case "--tree":
 		opts.tree = value
-	case "--report":
-		opts.report = value
 	}
 }
 func dispatch(opts cliOptions) error {
@@ -345,46 +328,22 @@ func dispatch(opts cliOptions) error {
 			return usage("usage: lex code-confirm --codex DIR FRAGMENT")
 		}
 		return lex.ConfirmCodeLinks(opts.codex, opts.source)
-	case "quotes-to-basis":
-		return quotesToBasisCommand(opts)
-	case "override-confirm":
-		if opts.source == "" {
-			return usage("usage: lex override-confirm --codex DIR FRAGMENT")
-		}
-		return lex.ConfirmOverrides(opts.codex, opts.source)
-	case "override-count":
-		if opts.source != "" {
-			return usage("usage: lex override-count --codex DIR")
-		}
-		entries, err := lex.CountOverrides(opts.codex)
-		for _, entry := range entries {
-			fmt.Println(entry)
-		}
-		return err
 	default:
 		return usage(fmt.Sprintf("unknown command %q", opts.command))
 	}
 }
 
-func quotesToBasisCommand(o cliOptions) error {
-	if o.source != "" || o.check || o.refresh || o.force || o.shared || o.staged || o.noHeader || o.refsOnly || o.unmarked || o.report == "" || o.tree != "" && o.outputsUnder == "" {
-		return usage("usage: lex quotes-to-basis --codex DIR --report FILE [--apply] [--outputs-under PATH [--tree TREE]]")
-	}
-	return lex.QuotesToBasis(o.codex, lex.QuotesToBasisOptions{Apply: o.applyQuotes, Report: o.report, OutputsUnder: o.outputsUnder, Tree: o.tree})
-}
 func importCommand(o cliOptions) error {
 	if o.source == "" || o.check {
-		return usage("usage: lex import --codex DIR [--refresh] FILE")
+		return usage("usage: lex import --codex DIR FILE")
 	}
-	return lex.Import(o.codex, o.source, o.refresh)
+	return lex.Import(o.codex, o.source)
 }
 func buildCommand(o cliOptions) error {
 	if o.force && o.source == "" {
 		return usage("назови файл: lex build --force <файл>")
 	}
-	if o.refresh {
-		return usage("usage: lex build --codex DIR [--check] [--no-header] [FILE]; --force requires FILE and permits overwriting manual edits during a build")
-	}
+
 	if o.noHeader && !o.check {
 		return usage("usage: lex build --codex DIR --check --no-header [FILE]; --force requires FILE and permits overwriting manual edits during a build")
 	}
@@ -596,7 +555,7 @@ func checkCommand(o cliOptions) error {
 }
 
 func validateCheckOptions(o cliOptions) error {
-	if o.source != "" || o.check || o.refresh {
+	if o.source != "" || o.check {
 		return usage("usage: lex check --codex DIR [--staged] [--outputs-under PATH] [--tree TREE]")
 	}
 
@@ -630,7 +589,7 @@ func roleReportCommand(codex string) error {
 	return nil
 }
 func statusCommand(o cliOptions) error {
-	if o.source != "" || o.check || o.refresh {
+	if o.source != "" || o.check {
 		return usage("usage: lex status --codex DIR")
 	}
 	entries, err := lex.Status(o.codex)

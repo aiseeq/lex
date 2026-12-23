@@ -118,78 +118,10 @@ func codexKey(rel string) string {
 	return b.String()
 }
 
-func validateRefresh(codex, topic string, m manifest) error {
-	listed := make(map[string]bool, len(m.parts))
-	problems := []string{}
-	for _, id := range m.parts {
-		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		listed[filepath.Clean(path)] = true
-		b, err := readCodexFile(path)
-		if err != nil {
-			problems = append(problems, path+": "+err.Error())
-			continue
-		}
-		if expected, ok := m.fragmentHashes[id]; !ok || sha(b) != expected {
-			problems = append(problems, path+": fragment body was edited")
-		}
-	}
-	root := filepath.Join(codex, "frag", filepath.FromSlash(topic))
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() || filepath.Ext(path) != ".md" {
-			return nil
-		}
-		if !listed[filepath.Clean(path)] {
-			if !specialFile(path) {
-				b, err := readCodexFile(path)
-				if err == nil && fragmentIsRecord(b) {
-					return nil
-				}
-			}
-			problems = append(problems, path+": fragment is not listed in manifest")
-		}
-		return nil
-	})
-	if err != nil && !os.IsNotExist(err) {
-		problems = append(problems, root+": "+err.Error())
-	}
-	if len(problems) == 0 {
-		return nil
-	}
-	sort.Strings(problems)
-	return errors.New(strings.Join(problems, "\n"))
-}
-
-var errRefreshHeaderLoss = errors.New("refresh would discard a fragment header")
 var errImportOverRecord = errors.New("imported fragment would overwrite a record")
 var errAbsorbHeaderLoss = errors.New("this change would discard non-empty fragment header fields")
 
-type refreshAssessment struct {
-	sourceData         []byte
-	headers            []preservedFragmentHeader
-	units              [][]byte
-	permutation        *refreshIndexPermutation
-	permutationRefusal error
-	noChange           bool
-}
-
-type removedSharedFragment struct {
-	id      string
-	outputs []string
-}
-
-func removedSharedOutputs(removed []removedSharedFragment) []string {
-	var outputs []string
-	for _, fragment := range removed {
-		outputs = append(outputs, fragment.outputs...)
-	}
-	sort.Strings(outputs)
-	return slices.Compact(outputs)
-}
-
-func sharedDropTwoPassAdvice(ids, outputs []string, absorbCommand string) string {
+func sharedDropTwoPassAdvice(ids, outputs []string) string {
 	paragraph := "paragraph"
 	if len(ids) != 1 {
 		paragraph = "paragraphs"
@@ -199,10 +131,7 @@ func sharedDropTwoPassAdvice(ids, outputs []string, absorbCommand string) string
 		quotedIDs[i] = "`" + id + "`"
 	}
 	advice := "; first delete only the shared " + paragraph + " " + strings.Join(quotedIDs, ", ") + " (still used by " + strings.Join(outputs, ", ") + ")"
-	if absorbCommand == "lex absorb" {
-		return advice + " and run `lex absorb`, then make the other edit and run `lex absorb` again"
-	}
-	return advice + " and run `lex absorb` (CLI form: `" + absorbCommand + "`) for the first pass, then make the other edit and run `lex absorb` again"
+	return advice + " and run `lex absorb`, then make the other edit and run `lex absorb` again"
 }
 
 // otherOutputsForPart returns the sorted outputs that use part except selected.
@@ -260,166 +189,17 @@ func firstSharedOutputs(parts []string, owners []int, selected string, catalog *
 	return nil, nil
 }
 
-func refreshRemovedSharedOutputs(codex, topic string, m manifest, cleanData []byte, purposeEnabled bool, catalog *manifestCatalog) ([]removedSharedFragment, error) {
-	headers, err := readFragmentHeaders(codex, m.parts)
-	if err != nil {
-		return nil, err
-	}
-	units := split(cleanData)
-	if purposeEnabled {
-		units, err = refreshPurposeUnits(cleanData, headers)
-		if err != nil {
-			return nil, err
-		}
-	}
-	newParts, _, _ := matchImportedHeaders(topic, units, headers)
-	newPartSet := make(map[string]bool, len(newParts))
-	for _, id := range newParts {
-		newPartSet[id] = true
-	}
-	var removed []removedSharedFragment
-	for _, id := range m.parts {
-		if newPartSet[id] {
-			continue
-		}
-		outputs, err := otherOutputsForPart(id, m.out, catalog)
-		if err != nil {
-			return nil, err
-		}
-		if len(outputs) > 0 {
-			removed = append(removed, removedSharedFragment{id: id, outputs: outputs})
-		}
-	}
-	sort.Slice(removed, func(i, j int) bool { return removed[i].id < removed[j].id })
-	return removed, nil
-}
-
-func assessRefresh(codex, topic, manifestPath string, m manifest, diskData []byte, catalog *manifestCatalog) (refreshAssessment, error) {
-	if refusal := textAboveHeaderRefusal(manifestPath, m, diskData); refusal != "" {
-		return refreshAssessment{}, fmt.Errorf("%s: %s", m.out, refusal)
-	}
-	sourceData := diskData
-	if m.header {
-		sourceData = withoutGeneratedHeader(diskData, manifestPath)
-	}
-	validationErr := validateRefresh(codex, topic, m)
-	purposeEnabled, cleanData, err := prepareRefreshPurpose(codex, m, sourceData)
-	if err != nil {
-		return refreshAssessment{}, err
-	}
-	assessment := refreshAssessment{
-		sourceData: sourceData,
-		noChange:   sha(sourceData) == m.hash,
-	}
-	if assessment.noChange {
-		return assessment, nil
-	}
-	assessment, err = assessChangedRefresh(codex, topic, manifestPath, m, sourceData, cleanData, purposeEnabled, validationErr, assessment, catalog)
-	if err != nil {
-		return assessment, err
-	}
-	return assessment, nil
-}
-
-func assessChangedRefresh(codex, topic, manifestPath string, m manifest, sourceData, cleanData []byte, purposeEnabled bool, validationErr error, assessment refreshAssessment, catalog *manifestCatalog) (refreshAssessment, error) {
-	var layout purposeLayout
-	var err error
-	if purposeEnabled {
-		layout, err = readPurposeLayout(codex, m)
-	} else {
-		layout, err = readPlainPartLayout(codex, m)
-	}
-	if err != nil {
-		return assessment, err
-	}
-	if turnedWhollyCRLF(layout.rendered, sourceData) {
-		return assessment, wholeFileCRLFRefusal(m.out, codex, "lex import --refresh", layout.rendered)
-	}
-	sharedFlag, sharedHint, hintErr := codexSharedForceHintDetailed(codex, m, layout.rendered, sourceData, catalog)
-	if hintErr != nil && !sharedHintPlanRefusal(hintErr) {
-		return assessment, hintErr
-	}
-	if absorbBoundaryConflict(hintErr) {
-		removed, removalErr := refreshRemovedSharedOutputs(codex, topic, m, cleanData, purposeEnabled, catalog)
-		if removalErr != nil {
-			return assessment, removalErr
-		}
-		if len(removed) > 0 {
-			return assessment, refreshSharedRemovalConflict(codex, manifestPath, m, sourceData, removed, catalog)
-		}
-	}
-	if sharedFlag != "" {
-		return assessment, fmt.Errorf("%s: refresh would edit a shared fragment%s; run `lex absorb%s --codex %s %s`", m.out, sharedHint, sharedFlag, ShellQuoteArg(codex), ShellQuoteArg(m.out))
-	}
-	otherOutputs, err := refreshRemovedSharedOutputs(codex, topic, m, cleanData, purposeEnabled, catalog)
-	if err != nil {
-		return assessment, err
-	}
-	if len(otherOutputs) > 0 {
-		return assessment, refreshSharedRemovalRefusal(m.out, codex, otherOutputs, false)
-	}
-	if validationErr != nil {
-		return assessment, validationErr
-	}
-	assessment.headers, err = readFragmentHeaders(codex, m.parts)
-	if err != nil {
-		return assessment, err
-	}
-	permutationUnits := split(cleanData)
-	if purposeEnabled {
-		assessment.units, err = refreshPurposeUnits(sourceData, assessment.headers)
-		if err != nil {
-			return assessment, err
-		}
-	} else {
-		assessment.units = permutationUnits
-	}
-	assessment.permutation = buildRefreshIndexPermutation(layout.plain, permutationUnits, layout.plainSpans)
-	assessment.units, assessment.permutationRefusal, err = protectRefreshFragments(codex, topic, m, assessment.units, permutationUnits, assessment.headers, catalog, assessment.permutation)
-	return assessment, err
-}
-
-func refreshSharedRemovalConflict(codex, manifestPath string, m manifest, actual []byte, removed []removedSharedFragment, catalog *manifestCatalog) error {
-	want, err := manifestBody(codex, m)
-	if err != nil {
-		return err
-	}
-	if m.header {
-		want = generatedHeader(manifestPath, want)
-	}
-	if fragmentsChangedSinceBuild(codex, manifestPath, m, want) {
-		return forceRefusal(codex, m.out, manifestPath, want, actual, m, catalog)
-	}
-	return refreshSharedRemovalRefusal(m.out, codex, removed, true)
-}
-
-func refreshSharedRemovalRefusal(output, codex string, removed []removedSharedFragment, adviseTwoPasses bool) error {
-	refusal := fmt.Sprintf("%s: refresh would remove a fragment still used by %s", output, strings.Join(removedSharedOutputs(removed), ", "))
-	if adviseTwoPasses && len(removed) > 0 {
-		ids := make([]string, 0, len(removed))
-		for _, fragment := range removed {
-			ids = append(ids, fragment.id)
-		}
-		sort.Strings(ids)
-		ids = slices.Compact(ids)
-		command := fmt.Sprintf("lex absorb --codex %s %s", ShellQuoteArg(codex), ShellQuoteArg(output))
-		return errors.New(refusal + sharedDropTwoPassAdvice(ids, removedSharedOutputs(removed), command))
-	}
-	return fmt.Errorf("%s; run `lex absorb --codex %s %s`", refusal, ShellQuoteArg(codex), ShellQuoteArg(output))
-}
-
 func absorbBoundaryConflict(err error) bool {
 	var draftErr *absorbDraftError
 	return errors.As(err, &draftErr) && draftErr.reason == "boundary conflict"
 }
 
 type ImportOptions struct {
-	Refresh bool
-	Home    string
+	Home string
 }
 
-func Import(codex, source string, refresh bool) error {
-	return ImportWithOptions(codex, source, ImportOptions{Refresh: refresh})
+func Import(codex, source string) error {
+	return ImportWithOptions(codex, source, ImportOptions{})
 }
 func ImportWithOptions(codex, source string, options ImportOptions) error {
 	codex, err := canonicalCodex(codex, true)
@@ -474,177 +254,50 @@ func ImportWithOptions(codex, source string, options ImportOptions) error {
 	if isLink {
 		links = append(links, outputLink{path: linkPath, target: linkTarget, targetSet: true})
 	}
-	return importDataWithLinks(codex, abs, rel, data, options.Refresh, links)
+	return importDataWithLinks(codex, abs, rel, data, links)
 }
 
-func importData(codex, abs, rel string, data []byte, refresh bool) error {
-	return importDataWithLinks(codex, abs, rel, data, refresh, nil)
+func importData(codex, abs, rel string, data []byte) error {
+	return importDataWithLinks(codex, abs, rel, data, nil)
 }
 
-type preparedManifestImport struct {
-	old              manifest
-	preservedHeaders []preservedFragmentHeader
-	units            [][]byte
-	sourceData       []byte
-}
-
-func importDataWithLinks(codex, abs, rel string, data []byte, refresh bool, links []outputLink) error {
+func importDataWithLinks(codex, abs, rel string, data []byte, links []outputLink) error {
 	diskHash := sha(data)
 	key := codexKey(filepath.ToSlash(rel))
 	topic := key
 	manifestPath := filepath.Join(codex, "manifest", key+".yaml")
-	var old manifest
-	var preservedHeaders []preservedFragmentHeader
-	var units [][]byte
-	var sourceData []byte
-	primaryImport := false
 	old, err := readManifest(manifestPath)
 	if err == nil {
-		prepared, done, err := prepareExistingManifestImport(codex, abs, topic, manifestPath, data, refresh, old, links)
-		if err != nil {
-			return err
+		if old.out != abs {
+			return fmt.Errorf("%s: manifest key already points to %s", manifestPath, old.out)
 		}
-		if done {
+		if old.hash != diskHash {
+			return fmt.Errorf("%s: source changed; run `lex absorb --codex %s %s`", abs, ShellQuoteArg(codex), ShellQuoteArg(abs))
+		}
+		allLinks := uniqueLinks(append(old.links, links...))
+		if equalLinks(old.links, allLinks) {
 			return nil
 		}
-		old = prepared.old
-		preservedHeaders = prepared.preservedHeaders
-		units = prepared.units
-		sourceData = prepared.sourceData
+		old.links = allLinks
+		return writeManifest(manifestPath, old, allLinks)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: %w", manifestPath, err)
-	} else {
-		// Refresh makes the same check before it removes any fragment.
-		if err := checkCodexWrite(codex, manifestPath, manifestPath); err != nil {
-			return err
-		}
-		primaryImport = true
 	}
-	if units == nil {
-		units = split(data)
+	if err := checkCodexWrite(codex, manifestPath, manifestPath); err != nil {
+		return err
 	}
-	parts, hashes, orphanCandidates, err := writeFragmentsForImport(codex, topic, units, preservedHeaders, primaryImport)
+	units := split(data)
+	parts, hashes, orphanCandidates, err := writeFragmentsForImport(codex, topic, units)
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(manifestPath), directoryMode); err != nil {
 		return fmt.Errorf("%s: create manifest directory: %w", manifestPath, err)
 	}
-	if sourceData == nil {
-		sourceData = data
-	}
-	m := manifest{out: abs, hash: sha(sourceData), builtHash: diskHash, parts: parts, fragmentHashes: hashes, header: old.header, purposeOff: old.purposeOff}
-	allLinks := uniqueLinks(append(old.links, links...))
+	m := manifest{out: abs, hash: diskHash, builtHash: diskHash, parts: parts, fragmentHashes: hashes}
+	allLinks := uniqueLinks(links)
 	m.links = allLinks
-	return finishImportWithOrphanCleanup(codex, manifestPath, m, allLinks, topic, units, preservedHeaders, primaryImport, orphanCandidates)
-}
-
-func prepareExistingManifestImport(codex, abs, topic, manifestPath string, data []byte, refresh bool, old manifest, links []outputLink) (preparedManifestImport, bool, error) {
-	if old.out != abs {
-		return preparedManifestImport{}, false, fmt.Errorf("%s: manifest key already points to %s", manifestPath, old.out)
-	}
-	var catalog *manifestCatalog
-	var assessment refreshAssessment
-	var err error
-	if refresh {
-		catalog, err = listRefreshManifestCatalog(codex, old.parts)
-		if err != nil {
-			return preparedManifestImport{}, false, err
-		}
-		assessment, err = assessRefresh(codex, topic, manifestPath, old, data, catalog)
-		if err != nil {
-			return preparedManifestImport{}, false, err
-		}
-	}
-	mergedLinks := uniqueLinks(append(old.links, links...))
-	unchanged := refresh && assessment.noChange || !refresh && old.hash == sha(data)
-	if unchanged {
-		if equalLinks(old.links, mergedLinks) {
-			return preparedManifestImport{}, true, nil
-		}
-		old.links = mergedLinks
-		return preparedManifestImport{}, true, writeManifest(manifestPath, old, mergedLinks)
-	}
-	if !refresh {
-		return preparedManifestImport{}, false, fmt.Errorf("%s: source changed; re-import with --refresh", abs)
-	}
-	preservedHeaders, units := assessment.headers, assessment.units
-	planned, err := planRefreshFragments(codex, topic, old.parts, assessment, catalog)
-	if err != nil {
-		return preparedManifestImport{}, false, err
-	}
-	if err := preflightRefreshWrites(codex, topic, manifestPath, assessment, planned, old, data, mergedLinks); err != nil {
-		return preparedManifestImport{}, false, err
-	}
-	if err := removeRefreshPrivateFragments(codex, old, catalog); err != nil {
-		return preparedManifestImport{}, false, err
-	}
-	return preparedManifestImport{old: old, preservedHeaders: preservedHeaders, units: units, sourceData: assessment.sourceData}, false, nil
-}
-
-// planRefreshFragments plans the bodies that status and refresh both check,
-// after separator protection and header matching and before refresh removes
-// any private fragments.
-func planRefreshFragments(codex, topic string, parts []string, assessment refreshAssessment, catalog *manifestCatalog) ([]plannedOwnerFragment, error) {
-	units, headers := assessment.units, assessment.headers
-	ids, matched, _ := matchImportedHeaders(topic, units, headers)
-	if err := validateImportedFragmentTargets(codex, ids); err != nil {
-		return nil, err
-	}
-	if len(headers) > 0 {
-		if err := rewriteOverridesAfterRefresh(codex, topic, units, headers, false, false); err != nil {
-			return nil, err
-		}
-	}
-	if assessment.permutationRefusal != nil {
-		return nil, assessment.permutationRefusal
-	}
-	planned := make([]plannedOwnerFragment, len(ids))
-	for i, id := range ids {
-		planned[i] = plannedOwnerFragment{id: id, raw: importedFragmentBody(id, units[i], matched[i], headers)}
-	}
-	return planned, refuseChangedFragmentOwners(codex, "refresh", parts, planned, catalog)
-}
-
-func preflightRefreshWrites(codex, topic, manifestPath string, assessment refreshAssessment, planned []plannedOwnerFragment, old manifest, outputData []byte, links []outputLink) error {
-	candidate := old
-	candidate.hash = sha(assessment.sourceData)
-	candidate.builtHash = sha(outputData)
-	candidate.parts = make([]string, len(planned))
-	candidate.fragmentHashes = make(map[string]string, len(planned))
-	for i, fragment := range planned {
-		id, body := fragment.id, fragment.raw
-		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		candidate.parts[i] = id
-		candidate.fragmentHashes[id] = sha(body)
-		current, err := readCodexFile(path)
-		if err == nil && bytes.Equal(current, body) {
-			continue
-		}
-		if err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		if err := checkCodexFileWritable(path); err != nil {
-			return err
-		}
-	}
-	// The manifest is written last. Its guard must refuse before any fragment is removed.
-	if err := checkCodexWrite(codex, manifestPath, manifestPath); err != nil {
-		return err
-	}
-	currentManifest, err := readCodexFile(manifestPath)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if err != nil || !bytes.Equal(currentManifest, manifestContent(candidate, links)) {
-		if err := checkCodexFileWritable(manifestPath); err != nil {
-			return err
-		}
-	}
-	if len(assessment.headers) > 0 {
-		return rewriteOverridesAfterRefresh(codex, topic, assessment.units, assessment.headers, false, true)
-	}
-	return nil
+	return finishImportWithOrphanCleanup(codex, manifestPath, m, allLinks, orphanCandidates)
 }
 
 func primaryImportOccupiedFragmentIDs(codex string) (map[string]bool, error) {
@@ -665,24 +318,17 @@ func primaryImportOccupiedFragmentIDs(codex string) (map[string]bool, error) {
 	return occupied, nil
 }
 
-func writeFragmentsForImport(codex, topic string, units [][]byte, preservedHeaders []preservedFragmentHeader, primaryImport bool) ([]string, map[string]string, []string, error) {
-	orphanCandidates, err := primaryImportOrphanCandidates(codex, topic, primaryImport)
+func writeFragmentsForImport(codex, topic string, units [][]byte) ([]string, map[string]string, []string, error) {
+	orphanCandidates, err := topicFragmentIDs(codex, topic)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var occupied map[string]bool
-	if primaryImport {
-		occupied, err = primaryImportOccupiedFragmentIDs(codex)
-		if err != nil {
-			return nil, nil, nil, err
-		}
+	occupied, err := primaryImportOccupiedFragmentIDs(codex)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	parts, hashes, err := writeImportedFragments(codex, topic, units, preservedHeaders, occupied)
+	parts, hashes, err := writeImportedFragments(codex, topic, units, occupied)
 	return parts, hashes, orphanCandidates, err
-}
-
-func removeRefreshPrivateFragments(codex string, m manifest, catalog *manifestCatalog) error {
-	return removePrivateFragments(codex, m.parts, nil, m.out, catalog)
 }
 
 func removePrivateFragments(codex string, candidates, keep []string, selected string, catalog *manifestCatalog) error {
@@ -744,107 +390,6 @@ func topicFragmentIDs(codex, topic string) ([]string, error) {
 	return ids, nil
 }
 
-func validateImportedFragmentTargets(codex string, ids []string) error {
-	for _, id := range ids {
-		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		if specialFile(path) {
-			return fmt.Errorf("%s: %w", path, errSpecialFragment)
-		}
-		raw, err := readCodexFile(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("%s: read fragment candidate: %w", path, err)
-		}
-		if _, err := fragmentBody(raw); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		if fragmentIsRecord(raw) {
-			return fmt.Errorf("%s: %w", path, errImportOverRecord)
-		}
-	}
-	return nil
-}
-
-func primaryImportOrphanCandidates(codex, topic string, primaryImport bool) ([]string, error) {
-	if !primaryImport {
-		return nil, nil
-	}
-	return topicFragmentIDs(codex, topic)
-}
-
-// Check shared bodies and header loss against the final split, after moving
-// separators that would otherwise change shared fragments.
-func protectRefreshFragments(codex, topic string, m manifest, units, permutationUnits [][]byte, headers []preservedFragmentHeader, catalog *manifestCatalog, permutation *refreshIndexPermutation) ([][]byte, error, error) {
-	ids, _, _ := matchImportedHeaders(topic, units, headers)
-	for i, id := range ids {
-		others, err := otherOutputsForPart(id, m.out, catalog)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(others) == 0 {
-			continue
-		}
-		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := readCodexFile(path)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: read shared fragment: %w", path, err)
-		}
-		body, err := fragmentBody(raw)
-		if err != nil {
-			return nil, nil, err
-		}
-		if i+1 < len(units) && bytes.HasPrefix(units[i], body) {
-			extra := units[i][len(body):]
-			if len(extra) > 0 && len(bytes.TrimSpace(extra)) == 0 {
-				units[i+1] = append(append([]byte(nil), extra...), units[i+1]...)
-				units[i] = units[i][:len(body)]
-			}
-		}
-	}
-	ids, matched, used := matchImportedHeaders(topic, units, headers)
-	for i, id := range ids {
-		others, err := otherOutputsForPart(id, m.out, catalog)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(others) == 0 {
-			continue
-		}
-		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
-		raw, err := readCodexFile(path)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: read shared fragment: %w", path, err)
-		}
-		if matched[i] < 0 || !bytes.Equal(raw, append(append([]byte(nil), replaceHeaderID(headers[matched[i]].header, id)...), units[i]...)) {
-			return nil, nil, fmt.Errorf("%s: refresh would change a fragment shared with %s; run `lex absorb --codex %s %s`", m.out, strings.Join(others, ", "), ShellQuoteArg(codex), ShellQuoteArg(m.out))
-		}
-	}
-	permutationIDs, permutationMatched, _ := matchImportedHeaders(topic, permutationUnits, headers)
-	for i, id := range permutationIDs {
-		// An empty header need not match when its id returns; links follow the id.
-		if permutationMatched[i] < 0 {
-			permutationMatched[i] = slices.IndexFunc(headers, func(old preservedFragmentHeader) bool { return old.id == id && !old.hasValues })
-		}
-	}
-	permutationRefusal := refreshPermutationRefusal("refresh", m.out, headers, permutationMatched, permutation)
-	if len(units) == len(headers) {
-		return units, permutationRefusal, checkRefreshHeaderLoss(codex, m.out, headers, used)
-	}
-	return units, permutationRefusal, nil
-}
-
-func checkRefreshHeaderLoss(codex, out string, headers []preservedFragmentHeader, used []bool) error {
-	for i, old := range headers {
-		if !used[i] && old.hasValues && !onlyCodeLinks(old.header) {
-			path := filepath.Join(codex, "frag", filepath.FromSlash(old.id)+".md")
-			return fmt.Errorf("%s: %s (%s): %w", out, old.id, path, errRefreshHeaderLoss)
-		}
-	}
-	return nil
-}
-
 // onlyCodeLinks reports whether the debt journal can retain all user-supplied
 // values in the header. Confirmation hashes can be regenerated.
 func onlyCodeLinks(header []byte) bool {
@@ -862,22 +407,9 @@ func onlyHeaderFields(header []byte, fields ...string) bool {
 	return true
 }
 
-func finishImport(codex, manifestPath string, m manifest, links []outputLink, topic string, units [][]byte, preservedHeaders []preservedFragmentHeader) error {
+func finishImportWithOrphanCleanup(codex, manifestPath string, m manifest, links []outputLink, candidates []string) error {
 	if err := writeManifest(manifestPath, m, links); err != nil {
 		return err
-	}
-	if len(preservedHeaders) > 0 {
-		return rewriteOverridesAfterRefresh(codex, topic, units, preservedHeaders, true, false)
-	}
-	return nil
-}
-
-func finishImportWithOrphanCleanup(codex, manifestPath string, m manifest, links []outputLink, topic string, units [][]byte, preservedHeaders []preservedFragmentHeader, primaryImport bool, candidates []string) error {
-	if err := finishImport(codex, manifestPath, m, links, topic, units, preservedHeaders); err != nil {
-		return err
-	}
-	if !primaryImport {
-		return nil
 	}
 	catalog, err := listManifestCatalog(codex)
 	if err != nil {
@@ -886,17 +418,21 @@ func finishImportWithOrphanCleanup(codex, manifestPath string, m manifest, links
 	return removePrivateFragments(codex, candidates, m.parts, m.out, catalog)
 }
 
-func writeImportedFragments(codex, topic string, units [][]byte, preservedHeaders []preservedFragmentHeader, occupied map[string]bool) ([]string, map[string]string, error) {
+func writeImportedFragments(codex, topic string, units [][]byte, occupied map[string]bool) ([]string, map[string]string, error) {
 	parts := make([]string, 0, len(units))
 	hashes := make(map[string]string, len(units))
-	ids, matched, usedHeaders := matchImportedHeadersWithOccupied(topic, units, preservedHeaders, occupied)
-	reused := make(map[string]bool)
-	if occupied != nil {
-		var err error
-		ids, reused, err = reuseMatchingOccupiedFragments(codex, topic, units, ids, occupied)
-		if err != nil {
-			return nil, nil, err
+	ids := make([]string, len(units))
+	counts := make(map[string]int, len(units))
+	for i, unit := range units {
+		label := slug(unit)
+		if label == "" {
+			label = "fragment"
 		}
+		ids[i] = nextFragmentID(topic, label, counts, occupied)
+	}
+	ids, reused, err := reuseMatchingOccupiedFragments(codex, topic, units, ids, occupied)
+	if err != nil {
+		return nil, nil, err
 	}
 	for _, id := range ids {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
@@ -917,7 +453,8 @@ func writeImportedFragments(codex, topic string, units [][]byte, preservedHeader
 		if err := os.MkdirAll(filepath.Dir(path), directoryMode); err != nil {
 			return nil, nil, fmt.Errorf("%s: create fragment directory: %w", path, err)
 		}
-		body := importedFragmentBody(id, u, matched[i], preservedHeaders)
+		body := []byte("---\nid: " + id + "\nцель: \nоснование: \nснять_когда: \n---\n")
+		body = append(body, u...)
 		existing, readErr := readCodexFile(path)
 		if readErr == nil && reused[id] {
 			hashes[id] = sha(existing)
@@ -930,23 +467,7 @@ func writeImportedFragments(codex, topic string, units [][]byte, preservedHeader
 		}
 		hashes[id] = sha(body)
 	}
-	for i, oldHeader := range preservedHeaders {
-		if !usedHeaders[i] && oldHeader.hasValues {
-			if err := saveLostCodeLinks(codex, oldHeader); err != nil {
-				return nil, nil, err
-			}
-			fmt.Fprintf(os.Stderr, "warning: %s: non-empty fragment header was not preserved by refresh\n", oldHeader.id)
-		}
-	}
 	return parts, hashes, nil
-}
-
-func importedFragmentBody(id string, unit []byte, matchedHeader int, preservedHeaders []preservedFragmentHeader) []byte {
-	header := []byte("---\nid: " + id + "\nцель: \nоснование: \nснять_когда: \n---\n")
-	if matchedHeader >= 0 {
-		header = replaceHeaderID(preservedHeaders[matchedHeader].header, id)
-	}
-	return append(header, unit...)
 }
 
 func reuseMatchingOccupiedFragments(codex, topic string, units [][]byte, ids []string, occupied map[string]bool) ([]string, map[string]bool, error) {
@@ -998,80 +519,11 @@ func reuseMatchingOccupiedFragments(codex, topic string, units [][]byte, ids []s
 	return ids, reused, nil
 }
 
-func matchImportedHeaders(topic string, units [][]byte, preservedHeaders []preservedFragmentHeader) ([]string, []int, []bool) {
-	return matchImportedHeadersWithOccupied(topic, units, preservedHeaders, nil)
-}
-
-func matchImportedHeadersWithOccupied(topic string, units [][]byte, preservedHeaders []preservedFragmentHeader, occupied map[string]bool) ([]string, []int, []bool) {
-	counts := map[string]int{}
-	usedHeaders := make([]bool, len(preservedHeaders))
-	ids := make([]string, len(units))
-	labels := make([]string, len(units))
-	oldCounts := map[string]int{}
-	for _, old := range preservedHeaders {
-		name := old.id[strings.LastIndex(old.id, "/")+1:]
-		if end := strings.LastIndex(name, "-"); end >= 0 {
-			oldCounts[name[:end]]++
-		}
-	}
-	for i, unit := range units {
-		label := slug(unit)
-		if label == "" {
-			label = "fragment"
-		}
-		if occupied != nil {
-			ids[i] = nextFragmentID(topic, label, counts, occupied)
-		} else {
-			counts[label]++
-			ids[i] = fmt.Sprintf("%s/%s-%d", topic, label, counts[label])
-		}
-		labels[i] = label
-	}
-	matched := make([]int, len(units))
-	for i, unit := range units {
-		matched[i] = -1
-		for j, old := range preservedHeaders {
-			if !usedHeaders[j] && old.bodyHash == sha(unit) {
-				matched[i], usedHeaders[j] = j, true
-				break
-			}
-		}
-	}
-	for i, id := range ids {
-		if matched[i] >= 0 || counts[labels[i]] != oldCounts[labels[i]] {
-			continue
-		}
-		for j, old := range preservedHeaders {
-			if !usedHeaders[j] && old.id == id {
-				matched[i], usedHeaders[j] = j, true
-				break
-			}
-		}
-	}
-	matchTrailingLineBreaks(units, preservedHeaders, matched, usedHeaders)
-	return ids, matched, usedHeaders
-}
-
-// A separator can add or remove trailing blank lines without changing
-// the text. Keep exact body and ID matches ahead of this fallback.
-func matchTrailingLineBreaks(units [][]byte, headers []preservedFragmentHeader, matched []int, used []bool) {
-	if len(units) != len(headers) {
-		return
-	}
-	for i, old := range headers {
-		if matched[i] < 0 && !used[i] && old.textHash == sha(bytes.TrimRight(units[i], "\r\n")) {
-			matched[i], used[i] = i, true
-		}
-	}
-}
-
 type preservedFragmentHeader struct {
-	id          string
-	header      []byte
-	bodyHash    string
-	textHash    string
-	hasValues   bool
-	hasIncoming bool
+	id        string
+	header    []byte
+	bodyHash  string
+	hasValues bool
 }
 
 func readFragmentHeaders(codex string, parts []string) ([]preservedFragmentHeader, error) {
@@ -1088,40 +540,8 @@ func readFragmentHeaders(codex string, parts []string) ([]preservedFragmentHeade
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		headers = append(headers, preservedFragmentHeader{
-			id: id, header: header, bodyHash: sha(body),
-			textHash: sha(bytes.TrimRight(body, "\r\n")), hasValues: fragmentHeaderHasValues(header),
+			id: id, header: header, bodyHash: sha(body), hasValues: fragmentHeaderHasValues(header),
 		})
-	}
-	partIndexes := make(map[string]int, len(headers))
-	for i := range headers {
-		partIndexes[headers[i].id] = i
-	}
-	fragRoot := filepath.Join(codex, "frag")
-	if _, err := os.Lstat(fragRoot); errors.Is(err, os.ErrNotExist) {
-		return headers, nil
-	} else if err != nil {
-		return nil, fmt.Errorf("%s: scan incoming fragment links: %w", fragRoot, err)
-	}
-	err := filepath.WalkDir(followRoot(fragRoot), func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
-			return nil
-		}
-		raw, err := readCodexFile(path)
-		if err != nil {
-			return err
-		}
-		for _, link := range overrideLinks(raw) {
-			if i, ok := partIndexes[link.target]; ok {
-				headers[i].hasIncoming = true
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%s: scan incoming fragment links: %w", fragRoot, err)
 	}
 	return headers, nil
 }
@@ -2039,7 +1459,14 @@ func fragmentsChangedSinceBuild(codex, manifestPath string, m manifest, want []b
 	if m.builtHash != "" {
 		return !generatedHashMatches(want, m.header, manifestPath, m.builtHash)
 	}
-	return validateRefresh(codex, manifestKey(manifestPath), m) != nil
+	for _, id := range m.parts {
+		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
+		body, err := readCodexFile(path)
+		if err != nil || m.fragmentHashes[id] == "" || sha(body) != m.fragmentHashes[id] {
+			return true
+		}
+	}
+	return false
 }
 
 func generatedHashMatches(want []byte, header bool, manifestPath, expectedHash string) bool {
@@ -2195,7 +1622,7 @@ func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions) error {
 		built = layout.rendered
 		purpose = &layout
 	} else {
-		built, actual, err = stripPurposeForAbsorb(codex, m, actual, purposeEnabled)
+		built, actual, err = stripPurposeForAbsorb(codex, m, actual)
 		if err != nil {
 			return err
 		}
@@ -2215,13 +1642,6 @@ func validateFragmentHeaders(codex string, parts []string) error {
 		}
 	}
 	return nil
-}
-
-func listRefreshManifestCatalog(codex string, parts []string) (*manifestCatalog, error) {
-	if err := validateFragmentHeaders(codex, parts); err != nil {
-		return nil, err
-	}
-	return listManifestCatalog(codex)
 }
 
 func absorbBuiltBody(codex, target, selected string, m manifest, actual []byte, options AbsorbOptions, catalog *manifestCatalog) ([]byte, error) {
@@ -2461,27 +1881,42 @@ func planEditedFragment(codex, selected string, m manifest, built, actual, fileB
 	return bounds, owners, edits, additions, err
 }
 
+// planOwnedAbsorb plans the manifest and keeps every goal with its rule. With
+// printed goals the goal line under a rule names its fragment, so the plan
+// already follows the file; without them an unchanged rule line keeps its goal.
+func planOwnedAbsorb(codex, selected string, m manifest, bounds [][2]int, edits []preparedFragmentEdit, additions map[int][]lineHunk, newLines [][]byte, actual, fileBytes []byte, purpose *purposeLayout, catalog *manifestCatalog) (absorbPlan, error) {
+	plan, err := planAbsorbManifest(codex, selected, m, bounds, edits, additions, newLines, fileBytes, catalog)
+	plan.source = actual
+	if err != nil || purpose != nil {
+		return plan, err
+	}
+	refusal := checkAbsorbPurposeOwners(codex, m, plan)
+	if refusal == nil {
+		return plan, nil
+	}
+	repaired, ok, err := repairAbsorbPurposeOwners(codex, selected, m, actual, fileBytes, catalog)
+	if err != nil {
+		refusal = err
+	} else if ok {
+		repaired.source = actual
+		return repaired, nil
+	}
+	plan.purposeRefusal = refusal
+	return plan, nil
+}
+
 func absorbEditedFragment(codex, selected string, m manifest, built, actual, fileBytes []byte, options AbsorbOptions, purpose *purposeLayout, catalog *manifestCatalog) error {
 	newLines := absorbLines(actual)
 	bounds, _, edits, additions, err := planEditedFragment(codex, selected, m, built, actual, fileBytes, options, purpose, catalog)
 	if err != nil {
 		return err
 	}
-	plan, err := planAbsorbManifest(codex, selected, m, bounds, edits, additions, newLines, fileBytes, catalog)
+	plan, err := planOwnedAbsorb(codex, selected, m, bounds, edits, additions, newLines, actual, fileBytes, purpose, catalog)
 	if err != nil {
 		return err
 	}
-	// With printed goals the goal line under a rule names its fragment, so the plan
-	// already follows the file; without them an unchanged rule line keeps its goal.
-	if err := checkAbsorbPurposeOwners(codex, m, plan); err != nil && purpose == nil {
-		repaired, ok, repairErr := repairAbsorbPurposeOwners(codex, selected, m, actual, fileBytes, catalog)
-		if repairErr != nil {
-			return repairErr
-		}
-		if !ok {
-			return err
-		}
-		plan = repaired
+	if plan.purposeRefusal != nil {
+		return plan.purposeRefusal
 	}
 	if err := plan.apply(codex, selected, m, actual, fileBytes, options, catalog); err != nil {
 		return err
@@ -2658,6 +2093,9 @@ type absorbPlan struct {
 	fragments   map[int][]plannedFragment
 	manifest    manifest
 	removePaths []string
+	// purposeRefusal is set when absorb cannot keep a goal with its rule.
+	purposeRefusal error
+	source         []byte // the file text the plan was made from, without the generated header
 }
 
 func planAbsorbEdits(codex, selected string, m manifest, bounds [][2]int, oldLines, newLines [][]byte, hunks []lineHunk, fileBytes []byte, options AbsorbOptions, printedPurpose bool, catalog *manifestCatalog) ([]preparedFragmentEdit, []int, map[int][]lineHunk, error) {
@@ -2721,7 +2159,7 @@ func sharedDropAdvice(selected string, parts []string, bounds [][2]int, oldLines
 	ids = slices.Compact(ids)
 	sort.Strings(outputs)
 	outputs = slices.Compact(outputs)
-	return sharedDropTwoPassAdvice(ids, outputs, "lex absorb"), true, nil
+	return sharedDropTwoPassAdvice(ids, outputs), true, nil
 }
 
 func fragmentLinesPresent(fragment, output [][]byte) bool {
@@ -2850,7 +2288,7 @@ func (plan absorbPlan) checkReorder(codex string, m manifest, catalog *manifestC
 	if err != nil {
 		return err
 	}
-	return refuseChangedFragmentOwners(codex, "absorb", m.parts, planned, catalog)
+	return refuseChangedFragmentOwners(codex, m.parts, planned, catalog)
 }
 
 func (plan absorbPlan) ownerFragments(codex string) ([]plannedOwnerFragment, error) {
@@ -4175,43 +3613,42 @@ func codexSharedForceHintDetailed(codex string, m manifest, built, actual []byte
 	return flag, hint, err
 }
 
-// adviseRefusedRefresh names absorb for a reorder that refresh refuses, or the
-// refusal itself when absorb would not keep the bases either.
-func (entry *StatusEntry) adviseRefusedRefresh(codex, target string, m manifest, built, actual []byte, fragmentsChanged bool, catalog *manifestCatalog, refusal error) {
-	if errors.Is(refusal, errRefreshPermutation) && !fragmentsChanged {
-		if flag, hint, err := planReorderAbsorb(codex, m, built, actual, catalog); err == nil {
-			entry.Command = "lex absorb" + flag + " --codex " + target
-			entry.SharedHint = hint
-			return
-		}
-	}
-	entry.Refusal = pathDetail(m.out, refusal.Error())
-}
-
-// planReorderAbsorb returns the flags absorb needs to keep a reorder, or its refusal.
+// planReorderAbsorb returns the flags absorb needs to keep the edit, or the refusal absorb would give.
 func planReorderAbsorb(codex string, m manifest, built, actual []byte, catalog *manifestCatalog) (flag, hint string, err error) {
 	manifestPath, _, err := catalog.findOutputManifest(m.out)
 	if err != nil {
 		return "", "", err
 	}
-	// Absorb writes fragments before the manifest, so a read-only file would stop it halfway.
-	paths := []string{manifestPath}
-	for _, id := range m.parts {
-		paths = append(paths, filepath.Join(codex, "frag", filepath.FromSlash(id)+".md"))
-	}
-	for _, path := range paths {
-		if err := checkCodexFileWritable(path); err != nil {
-			return "", "", err
-		}
-	}
 	flag, hint, plan, err := planSharedForceHint(codex, m, built, actual, catalog)
-	if err != nil || plan == nil { // a nil plan moves whole fragments with their headers
-		return flag, hint, err
+	if err != nil {
+		return "", "", splitEditAdvice(err)
 	}
-	if _, err := plan.checkHeaderLoss(codex, m.parts, false); err != nil {
+	if plan == nil { // absorb moves whole fragments with their headers and writes only the manifest
+		return flag, hint, checkCodexFileWritable(manifestPath)
+	}
+	if plan.purposeRefusal != nil {
+		return "", "", plan.purposeRefusal
+	}
+	lost, err := plan.checkHeaderLoss(codex, m.parts, false)
+	if err != nil {
 		return "", "", err
 	}
-	return flag, hint, plan.checkReorder(codex, m, catalog)
+	if err := plan.checkReorder(codex, m, catalog); err != nil {
+		return "", "", err
+	}
+	if err := verifyAbsorbPlan(codex, *plan, plan.source, "", manifestKey(manifestPath), m.out, actual); err != nil {
+		return "", "", splitEditAdvice(err)
+	}
+	return flag, hint, plan.checkWritable(codex, manifestPath, len(lost) > 0)
+}
+
+// splitEditAdvice replaces the draft note of a refused plan: status saves no draft.
+func splitEditAdvice(err error) error {
+	var draftErr *absorbDraftError
+	if !errors.As(err, &draftErr) {
+		return err
+	}
+	return fmt.Errorf("%s: %s%s; restore the file and absorb the changes one fragment at a time", draftErr.output, draftErr.reason, draftErr.advice)
 }
 
 // planSharedForceHint returns a nil plan when absorb only moves whole private fragments.
@@ -4232,7 +3669,7 @@ func planSharedForceHint(codex string, m manifest, built, actual []byte, catalog
 	var purpose *purposeLayout
 	if enabled, err := diskPurposeSetting(codex); err != nil {
 		return "", "", nil, err
-	} else if enabled {
+	} else if enabled && !manifest.purposeOff {
 		layout, err = readPurposeLayout(codex, manifest)
 		if err != nil {
 			return "", "", nil, err
@@ -4263,7 +3700,7 @@ func planSharedForceHint(codex string, m manifest, built, actual []byte, catalog
 	if err != nil {
 		return "", "", nil, err
 	}
-	plan, err := planAbsorbManifest(codex, manifestPath, manifest, bounds, edits, additions, absorbLines(actual), actual, catalog)
+	plan, err := planOwnedAbsorb(codex, manifestPath, manifest, bounds, edits, additions, absorbLines(actual), actual, actual, purpose, catalog)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -4271,13 +3708,18 @@ func planSharedForceHint(codex string, m manifest, built, actual []byte, catalog
 	if err != nil {
 		return "", "", nil, err
 	}
+	if purpose != nil {
+		if _, err := purpose.strip(actual, selected); err != nil {
+			plan.purposeRefusal = err
+		}
+	} else if err := rejectStalePurposes(codex, manifest, actual); err != nil {
+		plan.purposeRefusal = err
+	}
 	if len(others) == 0 {
 		return "", "", &plan, nil
 	}
-	if purpose != nil {
-		if _, err := purpose.strip(actual, selected); err != nil {
-			return "", "", nil, &purposeAdviceRefusal{err: err}
-		}
+	if plan.purposeRefusal != nil {
+		return "", "", nil, &purposeAdviceRefusal{err: plan.purposeRefusal}
 	}
 	if err := plan.checkReorder(codex, manifest, catalog); err != nil {
 		return "", "", nil, &purposeAdviceRefusal{err: err}
@@ -5119,7 +4561,6 @@ func stagedOrphans(commit *stagedPaths, codex string, referenced map[string]bool
 			b, _, _ = normalizeFragment(b)
 			if fragmentIsRecord(b) {
 				warnings = append(warnings, codeLinkWarnings(frag.abs, b, codeCache)...)
-				warnings = append(warnings, overrideWarnings(codex, frag.id, b, commit.read)...)
 				continue
 			}
 			warnings = append(warnings, frag.abs+": fragment is not in any manifest")
@@ -5319,7 +4760,6 @@ func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[
 			problems = append(problems, ruleErr.Error())
 		}
 		warnings = append(warnings, codeLinkWarnings(path, raw, codeCache)...)
-		warnings = append(warnings, overrideWarnings(codex, id, raw, read)...)
 		if fragmentIsRecord(raw) {
 			problems = append(problems, path+": record must not be in a manifest")
 			continue
@@ -6149,13 +5589,7 @@ func statusFileChanged(actual []byte, manifestPath string, m manifest) bool {
 	return sha(source) != m.hash
 }
 
-// wouldLoseBasis reports plan refusals that absorb shares with refresh.
-func wouldLoseBasis(planErr error) bool {
-	return errors.Is(planErr, errRefreshPermutation) || errors.Is(planErr, errFragmentOwner)
-}
-
 func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath string, m manifest, actual, want []byte, catalog *manifestCatalog) error {
-	assessment, refreshErr := assessRefresh(codex, manifestKey(manifestPath), manifestPath, m, actual, catalog)
 	fragmentsChanged := fragmentsChangedSinceBuild(codex, manifestPath, m, want)
 	rel, err := filepath.Rel(home, m.out)
 	if err != nil {
@@ -6173,42 +5607,28 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 		entry.Refusal = refusal
 		return nil
 	}
-	if errors.Is(refreshErr, errRefreshHeaderLoss) {
-		entry.Refusal = pathDetail(m.out, refreshErr.Error())
+	built, edited := want, actual
+	if m.header {
+		built, edited = withoutGeneratedHeader(want, manifestPath), withoutGeneratedHeader(actual, manifestPath)
+	}
+	if turnedWhollyCRLF(built, edited) {
+		// lex absorb refuses such a file, with --force too.
+		entry.Refusal = pathDetail(m.out, wholeFileCRLFRefusal(m.out, codex, "lex absorb", built).Error())
 		return nil
 	}
-	var planErr error
-	if refreshErr == nil && !assessment.noChange {
-		_, planErr = planRefreshFragments(codex, manifestKey(manifestPath), m.parts, assessment, catalog)
-		if wouldLoseBasis(planErr) {
-			entry.adviseRefusedRefresh(codex, target, m, want, actual, fragmentsChanged, catalog, planErr)
+	if !fragmentsChanged {
+		sharedFlag, sharedHint, planErr := planReorderAbsorb(codex, m, want, actual, catalog)
+		if planErr != nil {
+			entry.Command = ""
+			entry.Refusal = pathDetail(m.out, planErr.Error())
 			return nil
 		}
-	}
-	entry.Command = "lex import --refresh --codex " + target
-	if fragmentsChanged {
-		entry.KeepFragments = "lex build --force --codex " + target
-		sharedFlag, sharedHint, err := codexSharedForceHint(codex, m, want, actual, catalog)
-		if err != nil {
-			if isPurposeAdviceRefusal(err) {
-				entry.Command = ""
-				entry.Refusal = pathDetail(m.out, err.Error())
-				return nil
-			}
-			return err
-		}
-		entry.Command = "lex absorb --force" + sharedFlag + " --codex " + target
+		entry.Command = "lex absorb" + sharedFlag + " --codex " + target
 		entry.SharedHint = sharedHint
-		if m.builtHash == "" {
-			entry.ConflictSummary = "the file differs from its recorded source and the fragments differ from the manifest"
-		} else {
-			entry.ConflictSummary = "the file and its fragments both changed since the last build"
-		}
 		return nil
 	}
-	if m.header || refreshErr != nil || assessment.noChange {
-		entry.Command = "lex absorb --codex " + target
-	}
+	entry.Command = "lex absorb --codex " + target
+	entry.KeepFragments = "lex build --force --codex " + target
 	sharedFlag, sharedHint, err := codexSharedForceHint(codex, m, want, actual, catalog)
 	if err != nil {
 		if isPurposeAdviceRefusal(err) {
@@ -6218,13 +5638,12 @@ func recommendStatusCommands(entry *StatusEntry, codex, home, manifestPath strin
 		}
 		return err
 	}
-	if sharedFlag != "" {
-		entry.Command = "lex absorb" + sharedFlag + " --codex " + target
-		entry.SharedHint = sharedHint
-	} else if errors.Is(planErr, errImportOverRecord) && !m.header {
-		// Only refresh refuses here; absorb picks a free fragment number.
-		entry.Command = ""
-		entry.Refusal = pathDetail(m.out, planErr.Error())
+	entry.Command = "lex absorb --force" + sharedFlag + " --codex " + target
+	entry.SharedHint = sharedHint
+	if m.builtHash == "" {
+		entry.ConflictSummary = "the file differs from its recorded source and the fragments differ from the manifest"
+	} else {
+		entry.ConflictSummary = "the file and its fragments both changed since the last build"
 	}
 	return nil
 }
@@ -6527,17 +5946,6 @@ func normalizeFragment(raw []byte) ([]byte, []string, bool) {
 	return normalized, findings, true
 }
 
-func replaceHeaderID(header []byte, id string) []byte {
-	lines := bytes.SplitAfter(header, []byte("\n"))
-	for i, line := range lines {
-		if bytes.HasPrefix(line, []byte("id: ")) {
-			lines[i] = []byte("id: " + id + "\n")
-			break
-		}
-	}
-	return bytes.Join(lines, nil)
-}
-
 func fragmentHeaderOutOfOrder(b []byte) bool {
 	_, findings, _ := normalizeFragment(b)
 	for _, finding := range findings {
@@ -6612,7 +6020,7 @@ func optionalFragmentField(line string) bool {
 	if value, isKind := fragmentKindField(line); isKind {
 		return value == "" || slices.Contains(fragmentKinds, value)
 	}
-	for _, prefix := range []string{"код: ", "код_sha256: ", "текст_sha256: ", "переопределяет: ", "переопределяет_sha256: ", "переопределяет_обрыв: "} {
+	for _, prefix := range []string{"код: ", "код_sha256: ", "текст_sha256: "} {
 		if strings.HasPrefix(line, prefix) {
 			return true
 		}

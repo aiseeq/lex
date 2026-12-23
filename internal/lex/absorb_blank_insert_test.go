@@ -176,10 +176,10 @@ func TestAbsorbBlankChainKeepsNewParagraph(t *testing.T) {
 func TestAbsorbTrailingBlankLinesSharedLastFragment(t *testing.T) {
 	codex := t.TempDir()
 	outA, outB := filepath.Join(t.TempDir(), "a.md"), filepath.Join(t.TempDir(), "b.md")
-	if err := importData(codex, outA, "a.md", []byte("alpha\n\nshared\n"), false); err != nil {
+	if err := importData(codex, outA, "a.md", []byte("alpha\n\nshared\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, outB, "b.md", []byte("shared\n"), false); err != nil {
+	if err := importData(codex, outB, "b.md", []byte("shared\n")); err != nil {
 		t.Fatal(err)
 	}
 	ma, err := readManifest(filepath.Join(codex, "manifest", codexKey("a.md")+".yaml"))

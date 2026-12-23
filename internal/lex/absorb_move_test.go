@@ -157,7 +157,7 @@ func TestAbsorbDraftKeepsHeader(t *testing.T) {
 				// Use adjacent heading and body fragments so the changed boundary is ambiguous.
 				boundaryCodex := t.TempDir()
 				boundaryOut := filepath.Join(t.TempDir(), "out.md")
-				if err := importData(boundaryCodex, boundaryOut, "boundary.md", []byte("# One\na\n\n# Two\nb\n"), false); err != nil {
+				if err := importData(boundaryCodex, boundaryOut, "boundary.md", []byte("# One\na\n\n# Two\nb\n")); err != nil {
 					t.Fatal(err)
 				}
 				boundaryManifest := filepath.Join(boundaryCodex, "manifest", "boundary.md.yaml")
@@ -253,10 +253,10 @@ func TestAbsorbMoveRecordsBuiltHash(t *testing.T) {
 func TestAbsorbMoveKeepsSharedFragment(t *testing.T) {
 	codex := t.TempDir()
 	outA, outB := filepath.Join(t.TempDir(), "a.md"), filepath.Join(t.TempDir(), "b.md")
-	if err := importData(codex, outA, "a.md", []byte("first\n\nsecond\n\nthird\n"), false); err != nil {
+	if err := importData(codex, outA, "a.md", []byte("first\n\nsecond\n\nthird\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, outB, "b.md", []byte("other\n\nthird\n"), false); err != nil {
+	if err := importData(codex, outB, "b.md", []byte("other\n\nthird\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifestA := filepath.Join(codex, "manifest", codexKey("a.md")+".yaml")

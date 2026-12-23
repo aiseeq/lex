@@ -72,7 +72,7 @@ func TestAbsorbRefusesTwoEditsOfOneRepeatedCopy(t *testing.T) {
 	codex := t.TempDir()
 	out := filepath.Join(t.TempDir(), "guide.md")
 	original := []byte("# T\n\none\nmid\nmore\n\n- two\n\n")
-	if err := importData(codex, out, "guide.md", original, false); err != nil {
+	if err := importData(codex, out, "guide.md", original); err != nil {
 		t.Fatal(err)
 	}
 	manifestPath := filepath.Join(codex, "manifest", "guide.md.yaml")

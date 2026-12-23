@@ -88,19 +88,6 @@ func insertPurposeLine(body []byte, purpose string) []byte {
 
 func diskPurposeSetting(codex string) (bool, error) { return readPurposeSetting(codex, readCodexFile) }
 
-func prepareRefreshPurpose(codex string, m manifest, data []byte) (bool, []byte, error) {
-	enabled, err := diskPurposeSetting(codex)
-	if err != nil {
-		return false, nil, err
-	}
-	enabled = enabled && !m.purposeOff
-	if !enabled && !bytes.Contains(data, []byte(purposeMarker)) {
-		return false, data, nil
-	}
-	_, clean, err := stripPurposeForAbsorb(codex, m, data, enabled)
-	return enabled, clean, err
-}
-
 func stagedHasPurpose(commit *stagedPaths, codex string, m manifest) (bool, error) {
 	for _, id := range m.parts {
 		path := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
@@ -126,24 +113,12 @@ func stagedHasPurpose(commit *stagedPaths, codex string, m manifest) (bool, erro
 
 // stripPurposeForAbsorb removes derived lines only after proving that each
 // retained one still has its original value. A removed rule may lose its line.
-func stripPurposeForAbsorb(codex string, m manifest, actual []byte, enabled bool) ([]byte, []byte, error) {
-	enabled = enabled && !m.purposeOff
-	if !enabled {
-		if err := rejectStalePurposes(codex, m, actual); err != nil {
-			return nil, nil, err
-		}
-		plain, err := manifestBody(codex, m)
-		return plain, actual, err
-	}
-	layout, err := readPurposeLayout(codex, m)
-	if err != nil {
+func stripPurposeForAbsorb(codex string, m manifest, actual []byte) ([]byte, []byte, error) {
+	if err := rejectStalePurposes(codex, m, actual); err != nil {
 		return nil, nil, err
 	}
-	clean, err := layout.strip(actual, m.out)
-	if err != nil {
-		return nil, nil, err
-	}
-	return layout.plain, clean, nil
+	plain, err := manifestBody(codex, m)
+	return plain, actual, err
 }
 
 type purposeSpan struct {
@@ -593,48 +568,4 @@ func (p purposeLayout) ownerBefore(matches [][2]int, line int, fallback string) 
 		}
 	}
 	return owner
-}
-
-func refreshPurposeUnits(data []byte, headers []preservedFragmentHeader) ([][]byte, error) {
-	units := split(data)
-	used := make([]bool, len(headers))
-	for i, unit := range units {
-		var clean []byte
-		var goal string
-		for _, line := range absorbLines(unit) {
-			if strings.HasPrefix(string(line), purposeMarker) {
-				if goal != "" {
-					return nil, fmt.Errorf("multiple цель lines; run lex build")
-				}
-				goal = strings.TrimSpace(strings.TrimPrefix(string(line), purposeMarker))
-				continue
-			}
-			clean = append(clean, line...)
-		}
-		units[i] = clean
-		if goal == "" {
-			continue
-		}
-		found := -1
-		matches := 0
-		for j, old := range headers {
-			if !used[j] && purposeValue(old.header) == goal {
-				found = j
-				matches++
-				if old.bodyHash == sha(clean) {
-					matches = 1
-					break
-				}
-			}
-		}
-		if found < 0 {
-			return nil, fmt.Errorf("unrecognized цель %q; run lex build", goal)
-		}
-		if matches > 1 {
-			return nil, fmt.Errorf("ambiguous цель %q; run lex build", goal)
-		}
-		used[found] = true
-		headers[found].bodyHash = sha(clean)
-	}
-	return units, nil
 }

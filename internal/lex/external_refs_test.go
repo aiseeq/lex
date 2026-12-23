@@ -17,7 +17,7 @@ func externalRefsTools(t *testing.T, codex, external string) {
 
 func externalRefsImport(t *testing.T, codex, output, rel, body string) {
 	t.Helper()
-	if err := importData(codex, output, rel, []byte(body), false); err != nil {
+	if err := importData(codex, output, rel, []byte(body)); err != nil {
 		t.Fatalf("import %s: %v", rel, err)
 	}
 }

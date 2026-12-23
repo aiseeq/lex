@@ -243,7 +243,7 @@ func TestRuleTypedListItemIsNotUnmarked(t *testing.T) {
 func TestUnmarkedListItemsAndKinds(t *testing.T) {
 	root := t.TempDir()
 	codex, output := filepath.Join(root, "codex"), filepath.Join(root, "list.md")
-	if err := importData(codex, output, "list.md", []byte("- dash item\n1. numbered item\n"), false); err != nil {
+	if err := importData(codex, output, "list.md", []byte("- dash item\n1. numbered item\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -322,7 +322,7 @@ func TestUnmarkedListItemAfterHeading(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			codex, output := filepath.Join(root, "codex"), filepath.Join(root, "rules.md")
-			if err := importData(codex, output, "rules.md", []byte("- Пункт правила\n"), false); err != nil {
+			if err := importData(codex, output, "rules.md", []byte("- Пункт правила\n")); err != nil {
 				t.Fatal(err)
 			}
 			m, err := readManifest(manifestOf(t, codex, "rules.md"))
@@ -355,10 +355,10 @@ func TestUnmarkedListItemAfterHeading(t *testing.T) {
 func TestFragmentHeaderFindingsDoNotReject(t *testing.T) {
 	codex := filepath.Join(t.TempDir(), "codex")
 	orderOutput, kindOutput := filepath.Join(t.TempDir(), "order.md"), filepath.Join(t.TempDir(), "kind.md")
-	if err := importData(codex, orderOutput, "order.md", []byte("Текст порядка.\n"), false); err != nil {
+	if err := importData(codex, orderOutput, "order.md", []byte("Текст порядка.\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := importData(codex, kindOutput, "kind.md", []byte("Текст вида.\n"), false); err != nil {
+	if err := importData(codex, kindOutput, "kind.md", []byte("Текст вида.\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -436,7 +436,7 @@ func TestFragmentHeaderFindingsDoNotReject(t *testing.T) {
 func TestStalePurposeCheckNormalizesFragmentHeader(t *testing.T) {
 	codex := filepath.Join(t.TempDir(), "codex")
 	output := filepath.Join(t.TempDir(), "stale.md")
-	if err := importData(codex, output, "stale.md", []byte("Текст.\n"), false); err != nil {
+	if err := importData(codex, output, "stale.md", []byte("Текст.\n")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -515,7 +515,7 @@ func TestAbsorbPreservesFragmentKind(t *testing.T) {
 	root := t.TempDir()
 	codex, output := filepath.Join(root, "codex"), filepath.Join(root, "steps.md")
 	body := []byte("- first step\n- second step\n")
-	if err := importData(codex, output, "steps.md", body, false); err != nil {
+	if err := importData(codex, output, "steps.md", body); err != nil {
 		t.Fatal(err)
 	}
 	if err := Build(codex, false); err != nil {
@@ -558,43 +558,6 @@ func TestAbsorbPreservesFragmentKind(t *testing.T) {
 	if !bytes.Contains(fragmentHeader(raw), []byte("вид: шаг\n")) {
 		t.Fatalf("absorb lost вид: шаг: %s", raw)
 	}
-}
-
-func TestImportRefreshPreservesFragmentKind(t *testing.T) {
-	root, codex, output := quoteFixture(t, "- first step\n")
-	m, err := readManifest(manifestOf(t, codex, "CLAUDE.md"))
-	if err != nil || len(m.parts) != 1 {
-		t.Fatalf("manifest parts = %v, err = %v", m.parts, err)
-	}
-	frag := filepath.Join(codex, "frag", filepath.FromSlash(m.parts[0])+".md")
-	raw, err := os.ReadFile(frag)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.Replace(raw, []byte("снять_когда: \n"), []byte("снять_когда: \nвид: шаг\n"), 1)
-	if err := os.WriteFile(frag, raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ImportWithOptions(codex, output, ImportOptions{Home: root, Refresh: true}); err != nil {
-		t.Fatalf("import --refresh: %v", err)
-	}
-	raw, err = os.ReadFile(frag)
-	if err != nil || !bytes.Contains(fragmentHeader(raw), []byte("вид: шаг\n")) {
-		t.Fatalf("refresh lost вид: шаг: %s, err = %v", raw, err)
-	}
-}
-
-func oneItemCodex(t *testing.T, root string) (string, string) {
-	t.Helper()
-	codex := filepath.Join(root, "codex")
-	otherOutput := filepath.Join(root, "other.md")
-	if err := importData(codex, otherOutput, "other.md", []byte("- instruction item\n"), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := Build(codex, false); err != nil {
-		t.Fatal(err)
-	}
-	return codex, otherOutput
 }
 
 func TestBrokenToolsJSONKeepsDiskCheckAndItemCount(t *testing.T) {

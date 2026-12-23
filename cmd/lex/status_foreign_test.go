@@ -66,11 +66,10 @@ func TestStatusForeignHeaderNamesNoRefusedCommand(t *testing.T) {
 	}
 }
 
-// TestForeignHeaderRefreshStillRefuses pins the refusals the status line names; build --force FILE is the one command that rebuilds such a file.
-func TestForeignHeaderRefreshStillRefuses(t *testing.T) {
+// TestForeignHeaderCommandsStillRefuse pins the refusals the status line names; build --force FILE is the one command that rebuilds such a file.
+func TestForeignHeaderCommandsStillRefuse(t *testing.T) {
 	codex, output := foreignHeaderFixture(t)
 	for _, args := range [][]string{
-		{"import", "--codex", codex, "--refresh", output},
 		{"absorb", "--codex", codex, output},
 		{"build", "--codex", codex},
 	} {
