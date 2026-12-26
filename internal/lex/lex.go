@@ -20,6 +20,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aiseeq/akit/v2/gitroot"
 )
 
 type outputLink struct {
@@ -4912,19 +4914,15 @@ func readStagedPaths() (*stagedPaths, error) {
 	}
 	var mainRoot string
 	if resolvePath(strings.TrimSpace(string(gitDir))) != resolvePath(strings.TrimSpace(string(commonDir))) {
-		porcelain, e := exec.Command("git", "-C", root, "worktree", "list", "--porcelain").Output()
-		if e != nil {
-			return nil, fmt.Errorf("git worktree list in %s: %w", root, e)
+		// An answer without a main checkout (a bare repository, a git directory apart from it) is the git directory.
+		mainRoot, err = gitroot.MainWorktreePath(root, strings.TrimSpace(string(gitDir)), strings.TrimSpace(string(commonDir)), func(args ...string) (string, error) {
+			out, e := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
+			return string(out), e
+		})
+		if err != nil {
+			return nil, fmt.Errorf("find the main checkout of %s: %w", root, err)
 		}
-		for line := range strings.SplitSeq(string(porcelain), "\n") {
-			if after, ok := strings.CutPrefix(line, "worktree "); ok {
-				mainRoot = resolvePath(after)
-				break
-			}
-		}
-		if mainRoot == "" {
-			return nil, fmt.Errorf("git worktree list in %s: no worktree found", root)
-		}
+		mainRoot = resolvePath(mainRoot)
 	}
 	// --no-renames: при переименовании в коммит входят оба пути, старый тоже
 	names, err := exec.Command("git", "-C", root, "diff", "--cached", "--no-renames", "--name-only", "-z").Output()
