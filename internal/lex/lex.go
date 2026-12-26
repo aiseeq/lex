@@ -4914,7 +4914,7 @@ func readStagedPaths() (*stagedPaths, error) {
 	}
 	var mainRoot string
 	if resolvePath(strings.TrimSpace(string(gitDir))) != resolvePath(strings.TrimSpace(string(commonDir))) {
-		// An answer without a main checkout (a bare repository, a git directory apart from it) is the git directory.
+		// Where git knows no main checkout, the path names the repository itself and matches no output.
 		mainRoot, err = gitroot.MainWorktreePath(root, strings.TrimSpace(string(gitDir)), strings.TrimSpace(string(commonDir)), func(args ...string) (string, error) {
 			out, e := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
 			return string(out), e
