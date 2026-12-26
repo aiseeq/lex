@@ -89,6 +89,7 @@ func TestSubCommandRefusalNamesFallback(t *testing.T) {
 		{"sub", "--codex", codex, "a", "b"},
 		{"sub", "--codex", codex, "-F", "spec", "-n", "2", output},
 		{"sub", "a", "b", output},
+		{"sub", "--codex", codex, "", "b", output},
 		{"sub", "--codex", codex, "--bogus", "a", "b", output},
 	} {
 		if _, err := captureRun(t, args...); err == nil || exitCode(err) != 2 {
@@ -109,6 +110,26 @@ func TestSubCommandSpecFile(t *testing.T) {
 	data, _ := os.ReadFile(output)
 	if !strings.Contains(string(data), "Spec rule.") {
 		t.Fatalf("output = %q", data)
+	}
+	// Line ends of a spec written in CRLF are not text: the command passes the spec on byte for byte.
+	crlf := strings.ReplaceAll("<<<<<<< SEARCH\nSpec rule.\n=======\nSpec rule in CRLF.\n>>>>>>> REPLACE\n", "\n", "\r\n")
+	withCRLF := bytes.Replace(data, []byte("Spec rule."), []byte("Spec rule in CRLF."), 1)
+	if err := os.WriteFile(spec, []byte(crlf), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureRun(t, "sub", "--codex", codex, "-F", spec, output); err != nil {
+		t.Fatalf("sub -F with a CRLF spec: %v", err)
+	}
+	if data, _ = os.ReadFile(output); !bytes.Equal(data, withCRLF) {
+		t.Fatalf("output = %q, want %q", data, withCRLF)
+	}
+	// A foreign form is shown translated, as the sub tool shows it: a refusal of one of its blocks has no line number.
+	if err := os.WriteFile(spec, []byte("FILE "+output+"\nOLD\nno such rule\nNEW\nOther rule.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := captureRunWithStderr(t, "sub", "--codex", codex, "-F", spec, output)
+	if err == nil || exitCode(err) != 1 || !strings.Contains(stderr, "<<<<<<< SEARCH\nno such rule\n=======\nOther rule.\n") {
+		t.Fatalf("sub -F in the FILE form: err = %v, stderr = %q", err, stderr)
 	}
 	// A spec that names another file, or has no block of a known form, is a usage error and writes nothing.
 	for _, text := range []string{

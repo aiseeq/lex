@@ -70,6 +70,8 @@ func parseSubArguments(args []string) (subOptions, bool, error) {
 		}
 	} else if len(opts.positional) != 3 {
 		return opts, false, usage(subUsage)
+	} else if opts.positional[0] == "" {
+		return opts, false, usage("OLD is empty: lex sub edits the text of a built file and does not create one\n" + subUsage)
 	}
 	return opts, false, nil
 }
@@ -99,6 +101,9 @@ func subCommand(args []string) error {
 		}
 		if edits, err = edit.ParseSpecFor(r, file); err != nil {
 			return usage(err.Error())
+		}
+		if notice, ok := edit.ForeignNotice(edits); ok {
+			fmt.Fprintln(os.Stderr, notice)
 		}
 	} else {
 		file = opts.positional[2]
