@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/edit"
 )
 
 type subFrag struct{ id, goal, body string }
@@ -65,7 +67,7 @@ func fragText(t *testing.T, codex, id string) string {
 }
 
 // subExpect runs Sub and checks the success invariants: the file equals the direct replacement and the codex builds clean.
-func subExpect(t *testing.T, codex, file string, edits ...SubEdit) SubResult {
+func subExpect(t *testing.T, codex, file string, edits ...edit.Edit) SubResult {
 	t.Helper()
 	before, err := os.ReadFile(file)
 	if err != nil {
@@ -93,7 +95,7 @@ func subExpect(t *testing.T, codex, file string, edits ...SubEdit) SubResult {
 }
 
 // subRefused runs Sub, expects a refusal and an untouched tree; it returns the error.
-func subRefused(t *testing.T, codex, file string, edits ...SubEdit) error {
+func subRefused(t *testing.T, codex, file string, edits ...edit.Edit) error {
 	t.Helper()
 	root := filepath.Dir(codex)
 	before := treeBytes(t, root)
@@ -107,7 +109,9 @@ func subRefused(t *testing.T, codex, file string, edits ...SubEdit) error {
 	return err
 }
 
-func one(old, repl string) SubEdit { return SubEdit{Old: old, New: repl, Want: 1, Origin: "arguments"} }
+func one(old, repl string) edit.Edit {
+	return edit.Edit{Old: old, New: repl, Want: 1, Origin: "arguments"}
+}
 
 func TestSubEditsFragmentBody(t *testing.T) {
 	codex, outs := subFixture(t, true, []subFrag{
@@ -263,7 +267,7 @@ func TestSubSpecAndCount(t *testing.T) {
 	}, map[string][]string{"a.md": {"a/one", "a/two"}})
 	file := outs["a.md"]
 	spec := "<<<<<<< SEARCH 3\nслово\n=======\nтермин\n>>>>>>> REPLACE\n" + file + "\n<<<<<<< SEARCH\n- термин тут\n=======\n- термин здесь\n>>>>>>> REPLACE\n"
-	edits, err := ParseSubSpec(strings.NewReader(spec), file)
+	edits, err := edit.ParseSpecFor(strings.NewReader(spec), file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,14 +278,14 @@ func TestSubSpecAndCount(t *testing.T) {
 	if !strings.HasSuffix(fragText(t, codex, "a/one"), "---\n- термин и термин\n") || !strings.HasSuffix(fragText(t, codex, "a/two"), "---\n- термин здесь\n") {
 		t.Fatalf("fragments = %q, %q", fragText(t, codex, "a/one"), fragText(t, codex, "a/two"))
 	}
-	err = subRefused(t, codex, file, SubEdit{Old: "термин", New: "слово", Want: 2, Origin: "arguments"})
+	err = subRefused(t, codex, file, edit.Edit{Old: "термин", New: "слово", Want: 2, Origin: "arguments"})
 	var count *SubCountError
 	if !errors.As(err, &count) || count.Found != 3 || count.Want != 2 {
 		t.Fatalf("count refusal = %v", err)
 	}
 	// All or nothing: the second block fails, the first is not written either.
 	subRefused(t, codex, file, one("- термин здесь", "- x"), one("нет такого", "y"))
-	if _, err := ParseSubSpec(strings.NewReader("other.md\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n"), file); err == nil {
+	if _, err := edit.ParseSpecFor(strings.NewReader("other.md\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n"), file); err == nil {
 		t.Fatal("spec for another file accepted")
 	}
 }
@@ -376,6 +380,6 @@ func TestSubRefusesStructuralEdits(t *testing.T) {
 			{"a/one", "", "- старое слово тут\n"},
 			{"a/two", "", "- старое слово там\n"},
 		}, map[string][]string{"a.md": {"a/one", "a/two"}})
-		subExpect(t, codex, outs["a.md"], SubEdit{Old: "старое", New: "новое", Want: 2, Origin: "arguments"})
+		subExpect(t, codex, outs["a.md"], edit.Edit{Old: "старое", New: "новое", Want: 2, Origin: "arguments"})
 	})
 }

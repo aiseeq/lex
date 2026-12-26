@@ -1,2 +1,4 @@
-github.com/aiseeq/akit/v2 v2.27.0 h1:qlQw4+NlW5Dt4EmH3ln33mSqPKOqu+Tcr2Q+OMD1DR4=
-github.com/aiseeq/akit/v2 v2.27.0/go.mod h1:icgTVSHE13wH1Y+7vIJr4xEsJ+odHKBJir8w1RWvvBQ=
+github.com/aiseeq/akit/v2 v2.28.0 h1:HeGsRo+/IpBYTDPmf9Dv70Ri8JQLvBf4uAcFZJ95dK0=
+github.com/aiseeq/akit/v2 v2.28.0/go.mod h1:icgTVSHE13wH1Y+7vIJr4xEsJ+odHKBJir8w1RWvvBQ=
+golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=

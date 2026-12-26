@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/edit"
 )
 
 func reorderRequiredHeaderForTest(t *testing.T, path string) {
@@ -53,7 +55,7 @@ func TestWritersRefuseReorderedFragmentWithoutChangingFiles(t *testing.T) {
 		frag := filepath.Join(codex, "frag", "a", "one.md")
 		reorderRequiredHeaderForTest(t, frag)
 		before := writerFileHashes(t, root)
-		_, err := Sub(codex, outputs["a.md"], []SubEdit{one("body text", "changed")})
+		_, err := Sub(codex, outputs["a.md"], []edit.Edit{one("body text", "changed")})
 		if err == nil || !strings.Contains(err.Error(), "keys out of order") {
 			t.Fatal("sub accepted reordered fragment")
 		}

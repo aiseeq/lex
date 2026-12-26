@@ -1,11 +1,9 @@
 package lex
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,14 +13,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-)
 
-// SubEdit is one exact-text replacement in a built file: Old must occur exactly Want times.
-type SubEdit struct {
-	Old, New string
-	Want     int
-	Origin   string // "arguments" or "block 2 (line 7)", for the answer
-}
+	"github.com/aiseeq/akit/v2/edit"
+)
 
 // SubResult names what Sub wrote: codex files (fragments and manifests) and the other outputs rebuilt from a shared fragment.
 type SubResult struct {
@@ -67,8 +60,9 @@ type subRawEdit struct {
 
 // Sub replaces text in a built file by editing the fragments the file is built from and rebuilding it.
 // Each match is traced to its fragment by the way the build glued the file; the file after the rebuild must equal
-// the file with the replacement applied directly, else nothing is written.
-func Sub(codex, file string, edits []SubEdit) (SubResult, error) {
+// the file with the replacement applied directly, else nothing is written. The files an edit names are not read: every
+// edit goes to file.
+func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
 	codex, err := canonicalCodex(codex, false)
 	if err != nil {
 		return SubResult{}, err
@@ -124,18 +118,18 @@ func Sub(codex, file string, edits []SubEdit) (SubResult, error) {
 		return SubResult{}, subRefuse("%s: file differs from its build at line %d: file %q, built %q; carry that edit over first (lex absorb) or drop it (lex build --force)", file, line, trunc(fileLine), trunc(builtLine))
 	}
 	cur := actual
-	for _, edit := range edits {
-		next, err := subApplyEdit(layout, cur, edit, raws, file)
+	for _, change := range edits {
+		next, err := subApplyEdit(layout, cur, change, raws, file)
 		if err != nil {
 			return SubResult{}, err
 		}
 		layout, err = subBuildLayout(codex, selected, m, enabled, read)
 		if err != nil {
-			return SubResult{}, subRefuse("%s: %s: the edited fragments do not build: %v", file, edit.Origin, err)
+			return SubResult{}, subRefuse("%s: %s: the edited fragments do not build: %v", file, change.Origin, err)
 		}
 		if !bytes.Equal(layout.out, next) {
 			line, wantLine, builtLine := firstDiff(next, layout.out)
-			return SubResult{}, subRefuse("%s: %s: the edited fragments would not rebuild the edited file: first differing line %d: wanted %q, built %q", file, edit.Origin, line, trunc(wantLine), trunc(builtLine))
+			return SubResult{}, subRefuse("%s: %s: the edited fragments would not rebuild the edited file: first differing line %d: wanted %q, built %q", file, change.Origin, line, trunc(wantLine), trunc(builtLine))
 		}
 		cur = next
 	}
@@ -232,12 +226,13 @@ func subWords(body []byte, purpose string) map[string]int {
 	return words
 }
 
-// subApplyEdit finds edit in cur, traces each match to fragment bytes and changes them in raws; it returns cur with the
+// subApplyEdit finds change in cur, traces each match to fragment bytes and changes them in raws; it returns cur with the
 // replacement applied directly.
-func subApplyEdit(layout subLayout, cur []byte, edit SubEdit, raws map[string][]byte, file string) ([]byte, error) {
-	old, repl := []byte(edit.Old), []byte(edit.New)
+func subApplyEdit(layout subLayout, cur []byte, change edit.Edit, raws map[string][]byte, file string) ([]byte, error) {
+	oldText, newText := change.TextsFor(string(cur))
+	old, repl := []byte(oldText), []byte(newText)
 	if len(old) == 0 {
-		return nil, fmt.Errorf("%s: empty OLD text", edit.Origin)
+		return nil, fmt.Errorf("%s: empty OLD text", change.Origin)
 	}
 	var starts []int
 	for at := 0; ; {
@@ -248,20 +243,20 @@ func subApplyEdit(layout subLayout, cur []byte, edit SubEdit, raws map[string][]
 		starts = append(starts, at+i)
 		at += i + len(old)
 	}
-	if len(starts) != edit.Want {
-		return nil, &SubCountError{Origin: edit.Origin, File: file, Want: edit.Want, Found: len(starts), Lines: subLines(cur, starts)}
+	if len(starts) != change.Want {
+		return nil, &SubCountError{Origin: change.Origin, File: file, Want: change.Want, Found: len(starts), Lines: subLines(cur, starts)}
 	}
 	p, q := subCommonEnds(old, repl)
 	var rawEdits []subRawEdit
 	for _, s := range starts {
 		got, err := layout.mapChange(s+p, s+len(old)-q, repl[p:len(repl)-q])
 		if err != nil {
-			return nil, subRefuse("%s: %s, match at line %d: %v", file, edit.Origin, bytes.Count(cur[:s], []byte("\n"))+1, err)
+			return nil, subRefuse("%s: %s, match at line %d: %v", file, change.Origin, bytes.Count(cur[:s], []byte("\n"))+1, err)
 		}
 		rawEdits = append(rawEdits, got...)
 	}
 	if err := subApplyRawEdits(raws, rawEdits); err != nil {
-		return nil, subRefuse("%s: %s: %v", file, edit.Origin, err)
+		return nil, subRefuse("%s: %s: %v", file, change.Origin, err)
 	}
 	return bytes.ReplaceAll(cur, old, repl), nil
 }
@@ -861,127 +856,4 @@ func subCommit(codex string, items []subWriteItem, target string, want []byte) e
 		return rollback(subRefuse("%s: after the rebuild the file differs from the edited file; every write was undone", target))
 	}
 	return nil
-}
-
-// SubSpec markers, as the sub tool reads them.
-const (
-	subMarkSearch  = "<<<<<<< SEARCH"
-	subMarkDivider = "======="
-	subMarkReplace = ">>>>>>> REPLACE"
-)
-
-// ParseSubSpec reads SEARCH/REPLACE blocks that all edit file, in the format of the sub tool: a path line, if
-// present, must name file; "<<<<<<< SEARCH N" expects N matches.
-func ParseSubSpec(r io.Reader, file string) ([]SubEdit, error) {
-	raw, err := io.ReadAll(r)
-	if err != nil {
-		return nil, fmt.Errorf("read spec: %w", err)
-	}
-	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-	sc := bufio.NewScanner(bytes.NewReader(raw))
-	sc.Buffer(make([]byte, 0, 64*1024), 64*1024*1024)
-	p := &subSpecParser{file: file}
-	for sc.Scan() {
-		p.lineNo++
-		if err := p.line(sc.Text()); err != nil {
-			return nil, err
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read spec: %w", err)
-	}
-	if p.section != subOutside {
-		return nil, fmt.Errorf("%s: not closed with %q", p.cur.Origin, subMarkReplace)
-	}
-	if len(p.edits) == 0 {
-		return nil, errors.New("spec has no SEARCH/REPLACE blocks")
-	}
-	return p.edits, nil
-}
-
-// Where the spec reader is: outside a block, in its SEARCH part or in its REPLACE part.
-const (
-	subOutside = iota
-	subInSearch
-	subInReplace
-)
-
-type subSpecParser struct {
-	file           string
-	edits          []SubEdit
-	cur            SubEdit
-	oldBuf, newBuf []string
-	section        int
-	lineNo         int
-}
-
-func (p *subSpecParser) line(line string) error {
-	mark := strings.TrimSpace(line)
-	switch p.section {
-	case subInSearch:
-		return p.searchLine(line, mark)
-	case subInReplace:
-		return p.replaceLine(line, mark)
-	}
-	if mark == "" {
-		return nil
-	}
-	if rest, found := strings.CutPrefix(mark, subMarkSearch); found {
-		want := 1
-		if rest = strings.TrimSpace(rest); rest != "" {
-			n, err := strconv.Atoi(rest)
-			if err != nil || n < 1 {
-				return fmt.Errorf("line %d: expected match count must be an integer >= 1, got %q", p.lineNo, rest)
-			}
-			want = n
-		}
-		p.cur = SubEdit{Want: want, Origin: fmt.Sprintf("block %d (line %d)", len(p.edits)+1, p.lineNo)}
-		p.section, p.oldBuf, p.newBuf = subInSearch, nil, nil
-		return nil
-	}
-	if mark == subMarkDivider || mark == subMarkReplace {
-		return fmt.Errorf("line %d: %q outside a SEARCH block", p.lineNo, mark)
-	}
-	if !subSamePath(mark, p.file) {
-		return fmt.Errorf("line %d: path %q differs from the FILE argument %q (lex sub edits one file; for other forms use the sub tool)", p.lineNo, mark, p.file)
-	}
-	return nil
-}
-
-func (p *subSpecParser) searchLine(line, mark string) error {
-	switch {
-	case mark == subMarkDivider:
-		p.section = subInReplace
-	case mark == subMarkReplace || strings.HasPrefix(mark, subMarkSearch):
-		return fmt.Errorf("line %d: %q before %q in %s", p.lineNo, mark, subMarkDivider, p.cur.Origin)
-	default:
-		p.oldBuf = append(p.oldBuf, line)
-	}
-	return nil
-}
-
-func (p *subSpecParser) replaceLine(line, mark string) error {
-	switch {
-	case mark == subMarkDivider || strings.HasPrefix(mark, subMarkSearch):
-		return fmt.Errorf("line %d: %q inside the REPLACE part of %s", p.lineNo, mark, p.cur.Origin)
-	case mark != subMarkReplace:
-		p.newBuf = append(p.newBuf, line)
-		return nil
-	}
-	p.cur.Old, p.cur.New = strings.Join(p.oldBuf, "\n"), strings.Join(p.newBuf, "\n")
-	if p.cur.Old == "" {
-		return fmt.Errorf("%s: empty SEARCH text", p.cur.Origin)
-	}
-	p.edits = append(p.edits, p.cur)
-	p.section = subOutside
-	return nil
-}
-
-func subSamePath(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	absA, errA := filepath.Abs(a)
-	absB, errB := filepath.Abs(b)
-	return errA == nil && errB == nil && absA == absB
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/edit"
 	"github.com/aiseeq/lex/internal/lex"
 )
 
@@ -83,7 +84,7 @@ func subCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	var edits []lex.SubEdit
+	var edits []edit.Edit
 	var file string
 	if opts.spec != "" {
 		file = opts.positional[0]
@@ -96,12 +97,12 @@ func subCommand(args []string) error {
 			defer f.Close()
 			r = f
 		}
-		if edits, err = lex.ParseSubSpec(r, file); err != nil {
+		if edits, err = edit.ParseSpecFor(r, file); err != nil {
 			return usage(err.Error())
 		}
 	} else {
 		file = opts.positional[2]
-		edits = []lex.SubEdit{{Old: opts.positional[0], New: opts.positional[1], Want: opts.want, Origin: "arguments"}}
+		edits = []edit.Edit{{Old: opts.positional[0], New: opts.positional[1], Want: opts.want, Origin: "arguments"}}
 	}
 	result, err := lex.Sub(opts.codex, file, edits)
 	if err != nil {

@@ -110,6 +110,22 @@ func TestSubCommandSpecFile(t *testing.T) {
 	if !strings.Contains(string(data), "Spec rule.") {
 		t.Fatalf("output = %q", data)
 	}
+	// A spec that names another file, or has no block of a known form, is a usage error and writes nothing.
+	for _, text := range []string{
+		"other.md\n<<<<<<< SEARCH\nSpec rule.\n=======\nOther rule.\n>>>>>>> REPLACE\n",
+		"FILE other.md\nOLD\nSpec rule.\nNEW\nOther rule.\n",
+		"@@ -1 +1 @@\n-Spec rule.\n+Other rule.\n",
+	} {
+		if err := os.WriteFile(spec, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := captureRun(t, "sub", "--codex", codex, "-F", spec, output); err == nil || exitCode(err) != 2 {
+			t.Errorf("sub -F %q: err = %v, want usage error", text, err)
+		}
+		if after, _ := os.ReadFile(output); !bytes.Equal(after, data) {
+			t.Errorf("sub -F %q changed the file: %q", text, after)
+		}
+	}
 }
 
 // subSharedFixture builds two outputs from one shared fragment in a codex under HOME/.claude, with a config repository
