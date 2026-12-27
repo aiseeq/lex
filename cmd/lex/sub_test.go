@@ -128,7 +128,7 @@ func TestSubCommandSpecFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, stderr, err := captureRunWithStderr(t, "sub", "--codex", codex, "-F", spec, output)
-	if err == nil || exitCode(err) != 1 || !strings.Contains(stderr, "<<<<<<< SEARCH\nno such rule\n=======\nOther rule.\n") {
+	if err == nil || exitCode(err) != 1 || !strings.HasPrefix(stderr, "lex sub: read FILE OLD/NEW form; translated") || !strings.Contains(stderr, "<<<<<<< SEARCH\nno such rule\n=======\nOther rule.\n") {
 		t.Fatalf("sub -F in the FILE form: err = %v, stderr = %q", err, stderr)
 	}
 	// A spec that names another file, or has no block of a known form, is a usage error and writes nothing.

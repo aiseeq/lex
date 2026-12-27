@@ -103,7 +103,7 @@ func subCommand(args []string) error {
 			return usage(err.Error())
 		}
 		if notice, ok := edit.ForeignNotice(edits); ok {
-			fmt.Fprintln(os.Stderr, notice)
+			fmt.Fprintln(os.Stderr, "lex sub: "+notice)
 		}
 	} else {
 		file = opts.positional[2]
