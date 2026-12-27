@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiseeq/akit/v2/gitroot"
+	"github.com/aiseeq/akit/v2/mdfence"
 )
 
 type outputLink struct {
@@ -5705,8 +5706,7 @@ type splitState struct {
 	omitSeparators bool
 	units          [][]byte
 	current        [][]byte
-	activeFence    byte
-	fenceSize      int
+	activeFence    mdfence.Fence
 	fenceInList    bool
 	listIndent     int
 }
@@ -5757,10 +5757,10 @@ func (s *splitState) accept(line []byte) {
 }
 
 func (s *splitState) acceptFence(line []byte, text string) bool {
-	if s.activeFence != 0 {
+	if s.activeFence.Mark != "" {
 		s.current = append(s.current, line)
-		if closesFence(text, s.activeFence, s.fenceSize) {
-			s.activeFence = 0
+		if fence, ok := mdfence.Parse(text); ok && topFence(fence) && fence.Closes(s.activeFence) {
+			s.activeFence = mdfence.Fence{}
 			if !s.fenceInList {
 				s.flush()
 				s.listIndent = -1
@@ -5768,17 +5768,23 @@ func (s *splitState) acceptFence(line []byte, text string) bool {
 		}
 		return true
 	}
-	marker, size, indent, ok := opensFence(text)
-	if !ok {
+	fence, ok := mdfence.Parse(text)
+	if !ok || !topFence(fence) {
 		return false
 	}
+	indent := len(fence.Indent)
 	s.fenceInList = s.listIndent >= 0 && indent > 0
 	if !s.fenceInList {
 		s.flush()
 	}
 	s.current = append(s.current, line)
-	s.activeFence, s.fenceSize = marker, size
+	s.activeFence = fence
 	return true
+}
+
+// topFence reports whether the splitter takes the fence for one: indented by up to three spaces, whatever list it is in.
+func topFence(fence mdfence.Fence) bool {
+	return len(fence.Indent) <= 3 && !strings.Contains(fence.Indent, "\t")
 }
 
 func (s *splitState) acceptBlank(line []byte) {
@@ -5815,38 +5821,6 @@ func (s *splitState) acceptListOrParagraph(line []byte, text string) {
 	}
 	s.listIndent = -1
 	s.current = append(s.current, line)
-}
-
-func opensFence(line string) (byte, int, int, bool) {
-	indent := len(line) - len(strings.TrimLeft(line, " "))
-	if indent > 3 {
-		return 0, 0, indent, false
-	}
-	s := line[indent:]
-	if len(s) < 3 || s[0] != '`' && s[0] != '~' {
-		return 0, 0, indent, false
-	}
-	i := 0
-	for i < len(s) && s[i] == s[0] {
-		i++
-	}
-	if i < 3 || s[0] == '`' && strings.Contains(s[i:], "`") {
-		return 0, 0, indent, false
-	}
-	return s[0], i, indent, true
-}
-
-func closesFence(line string, marker byte, size int) bool {
-	indent := len(line) - len(strings.TrimLeft(line, " "))
-	if indent > 3 {
-		return false
-	}
-	s := line[indent:]
-	i := 0
-	for i < len(s) && s[i] == marker {
-		i++
-	}
-	return i >= size && strings.TrimSpace(s[i:]) == ""
 }
 
 var headingRE = regexp.MustCompile(`^#{1,6}[ \t]+`)
@@ -6619,24 +6593,22 @@ func nonemptyHeaderValue(values map[string][]string, field string) bool {
 }
 
 func containsListItem(body []byte) bool {
-	inFence := false
-	for line := range bytes.SplitSeq(body, []byte("\n")) {
-		trimmed := bytes.TrimSpace(line)
-		if bytes.HasPrefix(trimmed, []byte("```")) {
-			inFence = !inFence
+	for _, line := range mdfence.Lines(string(body)) {
+		if fenced(line) {
 			continue
 		}
-		if inFence || !bytes.Equal(line, bytes.TrimLeft(line, " \t")) {
+		raw := []byte(line.Raw)
+		if !bytes.Equal(raw, bytes.TrimLeft(raw, " \t")) {
 			continue
 		}
-		if bytes.HasPrefix(line, []byte("- ")) {
+		if bytes.HasPrefix(raw, []byte("- ")) {
 			return true
 		}
 		i := 0
-		for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		for i < len(raw) && raw[i] >= '0' && raw[i] <= '9' {
 			i++
 		}
-		if i > 0 && i+2 <= len(line) && line[i] == '.' && line[i+1] == ' ' {
+		if i > 0 && i+2 <= len(raw) && raw[i] == '.' && raw[i+1] == ' ' {
 			return true
 		}
 	}

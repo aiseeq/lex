@@ -15,6 +15,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aiseeq/akit/v2/mdfence"
 )
 
 type textRefFinding struct {
@@ -1007,18 +1009,21 @@ func sectionEnd(lines []string, start int) int {
 // in a block is no heading and a numbered line in it is no step.
 func codeFreeLines(body string) []string {
 	var lines []string
-	inFence := false
-	for line := range strings.SplitSeq(body, "\n") {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			inFence = !inFence
-			continue
-		}
-		if !inFence {
-			lines = append(lines, line)
+	for _, line := range mdfence.Lines(body) {
+		if !fenced(line) {
+			lines = append(lines, line.Raw)
 		}
 	}
 	return lines
+}
+
+// fenced reports whether the line is a fence or stands between two. A list item that opens a block on its own line is
+// not fenced: it is still an item.
+func fenced(line mdfence.Line) bool {
+	if line.Kind == mdfence.FenceLine {
+		return strings.TrimSpace(line.Raw) == line.Text
+	}
+	return line.Block > 0
 }
 
 // stepInSection reports whether the section numbers step as a top-level list
@@ -1147,30 +1152,20 @@ func (s *refScanner) scan(path string) {
 			s.steps[strings.ToLower(m[1])] = true
 		}
 	}
-	fence, fenceInItem := false, false
-	for i, line := range lines {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
-			if !fence {
-				fenceInItem = line[0] == ' ' || line[0] == '\t'
-			}
-			fence = !fence
-			if !fenceInItem {
+	fenceInItem := false
+	for i, line := range mdfence.Lines(strings.Join(lines, "\n")) {
+		if line.Kind == mdfence.FenceLine && line.Block > 0 {
+			fenceInItem = !strings.HasPrefix(line.Raw, line.Text)
+		}
+		if fenced(line) {
+			if strings.TrimSpace(line.Raw) != "" && !fenceInItem {
 				for indent := range s.last {
 					s.listInterrupted[indent] = true
 				}
 			}
 			continue
 		}
-		if fence {
-			if trim != "" && !fenceInItem {
-				for indent := range s.last {
-					s.listInterrupted[indent] = true
-				}
-			}
-			continue
-		}
-		s.number, s.line = i+1, line
+		s.number, s.line = i, line.Raw
 		s.sections()
 		s.files()
 		s.numbering()
@@ -1262,20 +1257,12 @@ func nearestSkillDirectory(path string, skillDirs map[string]bool) (string, bool
 func orphanSkillFinding(path, skill string, data []byte) textRefFinding {
 	lines := strings.Split(string(data), "\n")
 	line, text := 1, lines[0]
-	fence := ""
-	for i, candidate := range lines {
-		trimmed := strings.TrimSpace(candidate)
-		if marker := trimmed[:min(3, len(trimmed))]; fence == "" && (marker == "```" || marker == "~~~") {
-			fence = marker
-			continue
-		} else if fence != "" {
-			if strings.HasPrefix(trimmed, fence) {
-				fence = ""
-			}
+	for number, classified := range mdfence.Lines(string(data)) {
+		if fenced(classified) {
 			continue
 		}
-		if strings.HasPrefix(candidate, "# ") {
-			line, text = i+1, candidate
+		if strings.HasPrefix(classified.Raw, "# ") {
+			line, text = number, classified.Raw
 			break
 		}
 	}
@@ -1285,17 +1272,14 @@ func orphanSkillFinding(path, skill string, data []byte) textRefFinding {
 func sectionExists(body, title, referenceLine string) bool {
 	norm := func(s string) string { return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(s), "ё", "е")) }
 	title = norm(title)
-	inFence := false
-	for line := range strings.SplitSeq(body, "\n") {
+	for _, classified := range mdfence.Lines(body) {
+		line := classified.Raw
 		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			inFence = !inFence
-		}
 		if line == referenceLine {
 			continue
 		}
 		// A plain line equal to the title is a heading without # (the shared CLAUDE.md form), not a line of a code block.
-		plainHeading := !inFence && norm(t) == title
+		plainHeading := classified.Block == 0 && norm(t) == title
 		if plainHeading || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "-") || listItem.MatchString(t) {
 			if strings.Contains(norm(t), title) {
 				return true

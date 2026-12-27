@@ -23,7 +23,7 @@ type plannedOwnerFragment struct {
 func ownerTextKey(body []byte) string {
 	state := splitMarkdown(body, true)
 	key := bytes.TrimLeft(bytes.Join(state.units, nil), "\r\n")
-	if state.activeFence != 0 {
+	if state.activeFence.Mark != "" {
 		return cleanLine(key)
 	}
 	return string(bytes.TrimRight(key, "\r\n"))

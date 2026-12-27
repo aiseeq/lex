@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/aiseeq/akit/v2/mdfence"
 )
 
 type toolConfig struct {
@@ -267,16 +269,6 @@ type heredocDelimiter struct {
 	stripTabs bool
 }
 
-func fenceMarker(trimmed string) byte {
-	if strings.HasPrefix(trimmed, "```") {
-		return '`'
-	}
-	if strings.HasPrefix(trimmed, "~~~") {
-		return '~'
-	}
-	return 0
-}
-
 func heredocSubstitutionStart(quote byte, line string) bool {
 	return quote == '"' && strings.HasPrefix(line, "$(")
 }
@@ -338,32 +330,34 @@ func findHeredocs(line string) []heredocDelimiter {
 
 func codeSections(body string) []string {
 	var sections []string
-	var fence byte
 	var continued string
 	var indentation string
 	var heredocs []heredocDelimiter
 	allowed := false
-	for line := range strings.SplitSeq(body, "\n") {
-		trimmed := strings.TrimSpace(line)
-		marker := fenceMarker(trimmed)
-		if fence == 0 && marker != 0 {
-			fence = marker
-			indentation = line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-			info := strings.TrimSpace(strings.TrimLeft(trimmed, string(marker)))
-			lang, _, _ := strings.Cut(strings.ToLower(info), " ")
+	for _, classified := range mdfence.Lines(body) {
+		line := classified.Raw
+		if classified.Kind == mdfence.FenceLine && classified.Block > 0 {
+			// Text, not the line itself: a list item may open a block on its own line, and its code stands under the fence.
+			fence, _ := mdfence.Parse(classified.Text)
+			indentation = strings.Map(func(r rune) rune {
+				if r == '\t' {
+					return r
+				}
+				return ' '
+			}, line[:strings.Index(line, classified.Text)])
+			lang, _, _ := strings.Cut(strings.ToLower(fence.Info), " ")
 			allowed = lang == "" || slices.Contains([]string{"sh", "bash", "shell", "zsh", "console"}, lang)
 			continue
 		}
-		if fence != 0 && marker == fence {
+		if classified.Kind == mdfence.FenceLine {
 			if continued != "" && allowed {
 				sections = append(sections, continued)
 			}
 			continued = ""
 			heredocs = nil
-			fence = 0
 			continue
 		}
-		if fence != 0 {
+		if classified.Block > 0 {
 			if !allowed {
 				continue
 			}
@@ -389,7 +383,7 @@ func codeSections(body string) []string {
 		}
 		for _, span := range inlineCode.FindAllString(line, -1) {
 			code := strings.Trim(span, "`")
-			if strings.HasPrefix(trimmed, "|") {
+			if strings.HasPrefix(strings.TrimSpace(line), "|") {
 				code = strings.ReplaceAll(code, `\|`, "|")
 			}
 			sections = append(sections, code)

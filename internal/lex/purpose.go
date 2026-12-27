@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/mdfence"
 )
 
 const purposeMarker = "  Зачем: "
@@ -58,7 +60,8 @@ func renderPurpose(path string, raw, body []byte, enabled bool) ([]byte, string,
 			break
 		}
 	}
-	_, _, _, fence := opensFence(first)
+	parsed, fence := mdfence.Parse(first)
+	fence = fence && topFence(parsed)
 	if first == "" || heading(first) || fence || frontMatterLength(bytes.SplitAfter(body, []byte("\n"))) > 0 {
 		return body, path + ": purpose is not printed for this fragment", nil
 	}
