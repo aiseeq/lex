@@ -5759,7 +5759,7 @@ func (s *splitState) accept(line []byte) {
 func (s *splitState) acceptFence(line []byte, text string) bool {
 	if s.activeFence.Mark != "" {
 		s.current = append(s.current, line)
-		if fence, ok := mdfence.Parse(text); ok && topFence(fence) && fence.Closes(s.activeFence) {
+		if fence, ok := topFence(text); ok && fence.Closes(s.activeFence) {
 			s.activeFence = mdfence.Fence{}
 			if !s.fenceInList {
 				s.flush()
@@ -5768,8 +5768,8 @@ func (s *splitState) acceptFence(line []byte, text string) bool {
 		}
 		return true
 	}
-	fence, ok := mdfence.Parse(text)
-	if !ok || !topFence(fence) {
+	fence, ok := topFence(text)
+	if !ok {
 		return false
 	}
 	indent := len(fence.Indent)
@@ -5782,9 +5782,12 @@ func (s *splitState) acceptFence(line []byte, text string) bool {
 	return true
 }
 
-// topFence reports whether the splitter takes the fence for one: indented by up to three spaces, whatever list it is in.
-func topFence(fence mdfence.Fence) bool {
-	return len(fence.Indent) <= 3 && !strings.Contains(fence.Indent, "\t")
+// topFence reads a line as a fence of the splitter: indented by up to three spaces and nothing else, whatever list it
+// stands in.
+func topFence(line string) (mdfence.Fence, bool) {
+	fence, ok := mdfence.Parse(line)
+	text := strings.TrimLeft(line, " ")
+	return fence, ok && len(line)-len(text) <= 3 && strings.HasPrefix(text, fence.Mark)
 }
 
 func (s *splitState) acceptBlank(line []byte) {
@@ -6597,11 +6600,8 @@ func containsListItem(body []byte) bool {
 		if fenced(line) {
 			continue
 		}
-		raw := []byte(line.Raw)
-		if !bytes.Equal(raw, bytes.TrimLeft(raw, " \t")) {
-			continue
-		}
-		if bytes.HasPrefix(raw, []byte("- ")) {
+		raw := line.Raw
+		if strings.HasPrefix(raw, "- ") {
 			return true
 		}
 		i := 0

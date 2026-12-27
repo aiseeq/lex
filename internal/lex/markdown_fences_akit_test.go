@@ -2,6 +2,7 @@ package lex
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,6 +46,10 @@ func TestListItemThatOpensBlockIsStillItem(t *testing.T) {
 	if !containsListItem([]byte("- ```\n  code\n  ```\n")) {
 		t.Fatal("an item that opens a block was not taken for a list item")
 	}
+	tabbed := "- item\n\n\t```sh\n\ttool feed <<END\n\tbody\n\tEND\n\ttool run\n\t```\n"
+	if got := codeSections(tabbed); len(got) != 2 || strings.TrimSpace(got[1]) != "tool run" {
+		t.Fatalf("codeSections = %q, want the two commands of the block indented by a tab", got)
+	}
 	if findings := findTextRefs(textCorpus{filepath.Join(t.TempDir(), "source.md"): []byte(body)}); len(findings) != 0 {
 		t.Fatalf("the numbering of the list was reported: %+v", findings)
 	}
@@ -54,13 +59,41 @@ func TestTextReferenceIgnoresSectionOnlyInsideFence(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "source.md")
 	target := filepath.Join(dir, "target.md")
-	corpus := textCorpus{
-		source: []byte("See (`target.md`, «Hidden section»).\n"),
-		target: []byte("````markdown\n```sh\n## Hidden section\n```\n````\n"),
+	warned := func(body string) bool {
+		corpus := textCorpus{source: []byte("See `target.md`, раздел «Hidden section».\n"), target: []byte(body)}
+		return slices.ContainsFunc(findTextRefs(corpus), func(f textRefFinding) bool { return f.kind == 2 && f.path == source })
 	}
-	for _, finding := range findTextRefs(corpus) {
-		if finding.kind == 2 && finding.path == source {
-			t.Fatalf("reference to a heading only inside a code block warned: %+v", finding)
+	if warned("````markdown\n```sh\n## Hidden section\n```\n````\n") {
+		t.Fatal("reference to a heading only inside a code block warned")
+	}
+	if !warned("## Other section\n") {
+		t.Fatal("reference to a section that is nowhere did not warn")
+	}
+}
+
+func TestSplitterFenceIndent(t *testing.T) {
+	const nbsp = "\u00a0"
+	for _, test := range []struct {
+		name, body string
+		units      int
+	}{
+		{"three spaces open and close", "   ```\n# code\n   ```\nText\n", 2},
+		{"four spaces do not open", "Text\n    ```\n# Heading\n", 2},
+		{"a tab does not open", "Text\n\t```\n# Heading\n", 2},
+		{"a no-break space does not open", "Text\n" + nbsp + "```\n# Heading\n", 2},
+		{"four spaces do not close", "```\n    ```\n# code\n```\n", 1},
+		{"a tab does not close", "```\n\t```\n# code\n```\n", 1},
+		{"a shorter fence does not close", "````\n```\n# code\n````\n", 1},
+		{"another mark does not close", "```\n~~~\n# code\n```\n", 1},
+		{"a fence with words does not close", "```\n```sh\n# code\n```\n", 1},
+	} {
+		if units := splitMarkdown([]byte(test.body), false).units; len(units) != test.units {
+			t.Errorf("%s: %d units, want %d: %q", test.name, len(units), test.units, units)
+		}
+	}
+	for line, want := range map[string]bool{"```sh": true, "   ~~~": true, "    ```": false, "\t```": false, nbsp + "```": false, "```x```": false} {
+		if _, got := topFence(line); got != want {
+			t.Errorf("topFence(%q) = %v, want %v", line, got, want)
 		}
 	}
 }
@@ -86,5 +119,16 @@ func TestIndentedFenceLikeTextStillChecksReferencesAndCommands(t *testing.T) {
 	warnings, _ := splitToolCheck(&checker, "frag/example.md", []byte("---\nid: example\nцель: test\nоснование: test\nснять_когда: test\n---\n    `graft commit --bad`\n"))
 	if !strings.Contains(strings.Join(warnings, "\n"), "--bad") {
 		t.Fatalf("unknown command flag in indented text did not warn: %v", warnings)
+	}
+}
+
+func TestBlockInItemDoesNotRestartNumbering(t *testing.T) {
+	for body, want := range map[string]int{
+		"1. first\n2. ```sh\n   run\n   ```\n1. again\n":          1,
+		"1. first\n2. second\n\n```sh\nrun\n```\n\n1. new list\n": 0,
+	} {
+		if findings := findTextRefs(textCorpus{filepath.Join(t.TempDir(), "source.md"): []byte(body)}); len(findings) != want {
+			t.Errorf("%q: %d findings, want %d: %+v", body, len(findings), want, findings)
+		}
 	}
 }

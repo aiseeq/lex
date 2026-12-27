@@ -1153,7 +1153,7 @@ func (s *refScanner) scan(path string) {
 		}
 	}
 	fenceInItem := false
-	for i, line := range mdfence.Lines(strings.Join(lines, "\n")) {
+	for i, line := range mdfence.Lines(string(s.corpus[path])) {
 		if line.Kind == mdfence.FenceLine && line.Block > 0 {
 			fenceInItem = !strings.HasPrefix(line.Raw, line.Text)
 		}
