@@ -46,6 +46,9 @@ func TestListItemThatOpensBlockIsStillItem(t *testing.T) {
 	if !containsListItem([]byte("- ```\n  code\n  ```\n")) {
 		t.Fatal("an item that opens a block was not taken for a list item")
 	}
+	if containsListItem([]byte("Text\n  - nested\n")) {
+		t.Fatal("an indented item was taken for a top-level one")
+	}
 	tabbed := "- item\n\n\t```sh\n\ttool feed <<END\n\tbody\n\tEND\n\ttool run\n\t```\n"
 	if got := codeSections(tabbed); len(got) != 2 || strings.TrimSpace(got[1]) != "tool run" {
 		t.Fatalf("codeSections = %q, want the two commands of the block indented by a tab", got)
@@ -78,9 +81,9 @@ func TestSplitterFenceIndent(t *testing.T) {
 		units      int
 	}{
 		{"three spaces open and close", "   ```\n# code\n   ```\nText\n", 2},
-		{"four spaces do not open", "Text\n    ```\n# Heading\n", 2},
-		{"a tab does not open", "Text\n\t```\n# Heading\n", 2},
-		{"a no-break space does not open", "Text\n" + nbsp + "```\n# Heading\n", 2},
+		{"four spaces do not open", "Text\n    ```\n# Heading\nMore\n", 3},
+		{"a tab does not open", "Text\n\t```\n# Heading\nMore\n", 3},
+		{"a no-break space does not open", "Text\n" + nbsp + "```\n# Heading\nMore\n", 3},
 		{"four spaces do not close", "```\n    ```\n# code\n```\n", 1},
 		{"a tab does not close", "```\n\t```\n# code\n```\n", 1},
 		{"a shorter fence does not close", "````\n```\n# code\n````\n", 1},
