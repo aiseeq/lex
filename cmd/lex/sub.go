@@ -56,7 +56,7 @@ func parseSubArguments(args []string) (subOptions, bool, error) {
 			}
 			continue
 		}
-		if looksLikeSubFlag(arg) {
+		if edit.LooksLikeSubFlag(arg) {
 			return opts, false, usage(fmt.Sprintf("unknown flag %s (use -- before OLD that starts with -)\n%s", arg, subUsage))
 		}
 		opts.positional = append(opts.positional, arg)
@@ -123,24 +123,6 @@ func subCommand(args []string) error {
 	}
 	printCodexChangeHint(opts.codex, result.Changed)
 	return nil
-}
-
-// looksLikeSubFlag is the sub tool's test: -x, --word, --word=…; "- list item" or "-1" is text.
-func looksLikeSubFlag(arg string) bool {
-	rest := strings.TrimLeft(arg, "-")
-	if dashes := len(arg) - len(rest); dashes < 1 || dashes > 2 {
-		return false
-	}
-	name, _, _ := strings.Cut(rest, "=")
-	if name == "" {
-		return false
-	}
-	for _, r := range name {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-') {
-			return false
-		}
-	}
-	return true
 }
 
 // subFallback is the one-line fallback after a refusal: the same edit straight in the file, then absorb.

@@ -362,6 +362,14 @@ func buildCommand(o cliOptions) error {
 }
 
 func printProjectRepositoryChanges(outputs []string) {
+	if len(outputs) == 0 {
+		return
+	}
+	env, err := lex.GitStatusEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: cannot read git status of the outputs: %v\n", err)
+		return
+	}
 	byRepo := make(map[string][]string)
 	rootByDir := make(map[string]string)
 	for _, output := range outputs {
@@ -369,7 +377,7 @@ func printProjectRepositoryChanges(outputs []string) {
 		root, found := rootByDir[dir]
 		if !found {
 			cmd := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel")
-			cmd.Env = lex.GitStatusEnv()
+			cmd.Env = env
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			data, err := cmd.Output()
@@ -414,7 +422,7 @@ func printProjectRepositoryChanges(outputs []string) {
 		}
 		args := append([]string{"--literal-pathspecs", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--"}, relatives...)
 		cmd := exec.Command("git", args...)
-		cmd.Env = lex.GitStatusEnv()
+		cmd.Env = env
 		data, err := cmd.Output()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: cannot read git status in %s: %v\n", root, err)

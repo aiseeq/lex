@@ -367,6 +367,10 @@ func TestToolReviewFiveCases(t *testing.T) {
 		{"heredoc tabs", "\x60\x60\x60sh\ncat <<-EOF\n\thi\n\tEOF\ngraft commit --bad\n\x60\x60\x60", "--bad"},
 		{"here string", "\x60\x60\x60sh\ncat <<<word\ngraft commit --bad\n\x60\x60\x60", "--bad"},
 		{"sudo empty flag", "\x60sudo -E graft commit --bad\x60", "--bad"},
+		{"sudo short value", "\x60sudo -u user graft commit --bad\x60", "--bad"},
+		{"sudo long value", "\x60sudo --user user graft commit --bad\x60", "--bad"},
+		{"sudo joined value", "\x60sudo --user=user graft commit --bad\x60", "--bad"},
+		{"sudo dash dash", "\x60sudo -u user -- graft commit --bad\x60", "--bad"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tool := loadedTool{loaded: true, config: configuredTool{Name: "graft"}, tasksKnown: true, registry: toolRegistry{Commands: []toolCommand{{Path: []string{"commit"}, Rest: "none"}}}}

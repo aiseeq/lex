@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aiseeq/akit/v2/ticketref"
 )
 
 var (
@@ -284,7 +286,11 @@ func basisArchivedTargets(target string) []string {
 		return nil
 	}
 	name := filepath.Base(target)
-	return []string{filepath.Join(docs, "tasks-archive", name), filepath.Join(tasks, "archive", name)}
+	var targets []string
+	for _, archive := range ticketref.FolderArchives(tasks) {
+		targets = append(targets, filepath.Join(archive, name))
+	}
+	return targets
 }
 
 func basisReferenceTargets(codex, ref string, extraRoots ...string) []string {

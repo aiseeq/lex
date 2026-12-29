@@ -916,22 +916,14 @@ type editWarningSnapshot struct {
 	partsGit string
 }
 
-// gitLocalEnv lists the variables of `git rev-parse --local-env-vars`: inherited from a hook or another repository, they would make git report the state of the wrong repository.
-var gitLocalEnv = map[string]bool{"GIT_ALTERNATE_OBJECT_DIRECTORIES": true, "GIT_CONFIG": true, "GIT_CONFIG_PARAMETERS": true, "GIT_CONFIG_COUNT": true, "GIT_OBJECT_DIRECTORY": true, "GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_IMPLICIT_WORK_TREE": true, "GIT_GRAFT_FILE": true, "GIT_INDEX_FILE": true, "GIT_NO_REPLACE_OBJECTS": true, "GIT_REPLACE_REF_BASE": true, "GIT_PREFIX": true, "GIT_SHALLOW_FILE": true, "GIT_COMMON_DIR": true}
-
-// gitStatusEnv runs git for the warning in the repository around the path, with English messages and without taking the index lock another session may need.
-func gitStatusEnv() []string {
-	env := []string{"LC_ALL=C", "GIT_OPTIONAL_LOCKS=0"}
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		if !gitLocalEnv[key] && key != "LC_ALL" && key != "GIT_OPTIONAL_LOCKS" {
-			env = append(env, entry)
-		}
+// GitStatusEnv runs git for the warning in the repository around the path, with English messages and without taking the index lock another session may need.
+func GitStatusEnv() ([]string, error) {
+	env, err := gitroot.CleanLocalEnv(os.Environ())
+	if err != nil {
+		return nil, err
 	}
-	return env
+	return append(gitroot.Without(env, []string{"LC_ALL", "GIT_OPTIONAL_LOCKS"}), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0"), nil
 }
-
-func GitStatusEnv() []string { return gitStatusEnv() }
 
 func gitStatus(cwd string, paths ...string) (string, string, error) {
 	git, err := exec.LookPath("git")
@@ -943,7 +935,10 @@ func gitStatus(cwd string, paths ...string) (string, string, error) {
 	}
 	args := append([]string{"--literal-pathspecs", "-C", cwd, "status", "--porcelain=v1", "--untracked-files=all", "--ignored", "--"}, paths...)
 	cmd := exec.Command(git, args...)
-	cmd.Env = gitStatusEnv()
+	cmd.Env, err = GitStatusEnv()
+	if err != nil {
+		return "", "", err
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()

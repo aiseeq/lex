@@ -14,7 +14,9 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/edit"
 	"github.com/aiseeq/akit/v2/mdfence"
+	"github.com/aiseeq/akit/v2/shellcmd"
 )
 
 type toolConfig struct {
@@ -523,17 +525,8 @@ func stripCommandPrefix(words []string) []string {
 }
 
 func skipSudo(words []string) []string {
-	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
-		flag := words[0]
-		words = words[1:]
-		if flag == "--" {
-			break
-		}
-		if slices.Contains([]string{"-u", "-g", "-C", "-h", "-p", "-D", "-r", "-t", "-U"}, flag) && len(words) > 0 {
-			words = words[1:]
-		}
-	}
-	return words
+	_, end := shellcmd.WrapperOptions("sudo", words)
+	return words[end:]
 }
 
 func assignment(word string) bool {
@@ -582,7 +575,7 @@ func (t loadedTool) globalFlags(words []string) (int, string) {
 			if root != nil && slices.Contains(root.Flags, flag) {
 				break
 			}
-			if root != nil && root.DashArgs && !looksLikeToolFlag(w) {
+			if root != nil && root.DashArgs && !edit.LooksLikeSubFlag(w) {
 				break
 			}
 			return i, fmt.Sprintf("%s has no flag %s", t.config.Name, flag)
@@ -722,7 +715,7 @@ func (t loadedTool) commandFlags(words []string, i int, best *toolCommand) strin
 			i++
 			continue
 		}
-		if strings.HasPrefix(w, "-") && (!best.DashArgs || w == "--" || looksLikeToolFlag(w)) {
+		if strings.HasPrefix(w, "-") && (!best.DashArgs || w == "--" || edit.LooksLikeSubFlag(w)) {
 			flag := flagName(w)
 			commandFlag := slices.Contains(best.Flags, flag)
 			globalFlag := slices.Contains(reg.GlobalFlags, flag)
@@ -748,21 +741,4 @@ func (t loadedTool) commandFlags(words []string, i int, best *toolCommand) strin
 		i++
 	}
 	return ""
-}
-
-func looksLikeToolFlag(word string) bool {
-	dashes := len(word) - len(strings.TrimLeft(word, "-"))
-	if dashes < 1 || dashes > 2 {
-		return false
-	}
-	name, _, _ := strings.Cut(word[dashes:], "=")
-	if name == "" {
-		return false
-	}
-	for _, r := range name {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-') {
-			return false
-		}
-	}
-	return true
 }
