@@ -378,10 +378,11 @@ func TestToolReviewFiveCases(t *testing.T) {
 			requireToolMention(t, &c, "frag.md", []byte("---\nid: x\nцель: x\nоснование: x\nснять_когда: x\n---\n"+tc.text), tc.want)
 		})
 	}
-	for _, flag := range []string{"-u", "-g", "-C", "-h", "-p", "-D", "-r", "-t", "-U"} {
-		got := commandWords("sudo -E " + flag + " user graft commit --bad")
+	// The full table of sudo options belongs to akit/shellcmd; these are the shapes a line can have.
+	for _, options := range []string{"-E -u user", "-Eu user", "-uuser", "-E"} {
+		got := commandWords("sudo " + options + " graft commit --bad")
 		if len(got) != 1 || len(got[0]) != 3 || got[0][0] != "graft" {
-			t.Fatalf("sudo %s: %v", flag, got)
+			t.Fatalf("sudo %s: %v", options, got)
 		}
 	}
 }
