@@ -920,7 +920,7 @@ type editWarningSnapshot struct {
 func GitStatusEnv() ([]string, error) {
 	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("prepare the git environment: %w", err)
 	}
 	return append(gitroot.Without(env, []string{"LC_ALL", "GIT_OPTIONAL_LOCKS"}), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0"), nil
 }
@@ -1131,32 +1131,38 @@ func pathUnder(path, under string) (bool, error) {
 
 func diskLinkProblems(links []outputLink, inTree bool) []string {
 	var problems []string
+	for _, link := range links {
+		if problem := diskLinkProblem(link, inTree); problem != "" {
+			problems = append(problems, problem)
+		}
+	}
+	return problems
+}
+
+// diskLinkProblem says how the symlink on disk differs from the manifest, "" when it does not.
+func diskLinkProblem(link outputLink, inTree bool) string {
 	formatMismatch := linkMismatch
 	if inTree {
 		formatMismatch = linkMismatchInTree
 	}
-	for _, link := range links {
-		info, err := os.Lstat(link.path)
-		if os.IsNotExist(err) {
-			problems = append(problems, formatMismatch(link, "missing").Error())
-			continue
-		}
-		if err != nil {
-			problems = append(problems, fmt.Sprintf("%s: inspect symlink: %v", link.path, err))
-			continue
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			problems = append(problems, formatMismatch(link, "path is occupied by a non-symlink").Error())
-			continue
-		}
-		target, err := os.Readlink(link.path)
-		if err != nil {
-			problems = append(problems, fmt.Sprintf("%s: read symlink: %v", link.path, err))
-		} else if target != link.target {
-			problems = append(problems, formatMismatch(link, "points to "+strconv.Quote(target)).Error())
-		}
+	info, err := os.Lstat(link.path)
+	if os.IsNotExist(err) {
+		return formatMismatch(link, "missing").Error()
 	}
-	return problems
+	if err != nil {
+		return fmt.Sprintf("%s: inspect symlink: %v", link.path, err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return formatMismatch(link, "path is occupied by a non-symlink").Error()
+	}
+	target, err := os.Readlink(link.path)
+	if err != nil {
+		return fmt.Sprintf("%s: read symlink: %v", link.path, err)
+	}
+	if target != link.target {
+		return formatMismatch(link, "points to "+strconv.Quote(target)).Error()
+	}
+	return ""
 }
 
 func prepareLinks(links []outputLink) error {
@@ -4125,14 +4131,22 @@ func checkDiskUnder(codex, under, tree string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	branch, err := newBranchFiles(codex, tree)
+	if err != nil {
+		return nil, err
+	}
 	for _, entry := range selected {
-		problems = append(problems, diskLinkProblems(entry.links, tree != "")...)
+		for _, link := range entry.links {
+			if problem := diskLinkProblem(link, tree != ""); problem != "" {
+				warnings, problems = branch.sort(link.path, problem, warnings, problems)
+			}
+		}
 	}
 	codexInMain, err := codexInMainTree(codex, under, tree)
 	if err != nil {
 		return nil, err
 	}
-	return checkSelectedOutputs(codex, tree, codexInMain, selected, warnings, problems, catalog)
+	return checkSelectedOutputs(codex, tree, codexInMain, branch, selected, warnings, problems, catalog)
 }
 
 // codexInMainTree reports a codex under the checked main tree and outside the --tree copy: lex absorb then changes the main tree's fragments.
@@ -4204,7 +4218,7 @@ func selectManifestsUnder(catalog *manifestCatalog, underText, under, tree strin
 	return selected, warnings, problems, nil
 }
 
-func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*selectedManifestUnder, warnings, problems []string, catalog *manifestCatalog) ([]string, error) {
+func checkSelectedOutputs(codex, tree string, codexInMain bool, branch *branchFiles, selected []*selectedManifestUnder, warnings, problems []string, catalog *manifestCatalog) ([]string, error) {
 	hasOutput := false
 	for _, entry := range selected {
 		hasOutput = hasOutput || entry.output
@@ -4249,7 +4263,7 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 		out := outputInTree(tree, entry.rel, entry.m.out)
 		data, err := readCheckOutput(tree, out)
 		if err != nil {
-			problems = append(problems, err.Error())
+			warnings, problems = branch.sort(out, err.Error(), warnings, problems)
 			continue
 		}
 		staleWarnings, stale, staleErr := stalePurposeWarnings(codex, entry.path, entry.m, data, body, checker.purpose, readCodexFile)
@@ -4273,7 +4287,7 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 					problem = treeOutputAdvice(problem, entry.m.out, out, codexInMain)
 				}
 			}
-			problems = append(problems, problem)
+			warnings, problems = branch.sort(out, problem, warnings, problems)
 		}
 	}
 	return finishCheck(warnings, problems)
