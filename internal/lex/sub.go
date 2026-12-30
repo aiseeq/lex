@@ -89,19 +89,7 @@ func subCopyDesired(tree []byte, edits []edit.Edit, built []byte, file string) (
 // the file with the replacement applied directly, else nothing is written. The files an edit names are not read: every
 // edit goes to file.
 func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
-	codex, err := canonicalCodex(codex, false)
-	if err != nil {
-		return SubResult{}, err
-	}
-	target, err := filepath.Abs(file)
-	if err != nil {
-		return SubResult{}, fmt.Errorf("resolve output path: %w", err)
-	}
-	catalog, err := listManifestCatalog(codex)
-	if err != nil {
-		return SubResult{}, err
-	}
-	state, err := resolveWorktreeCopy(codex, target, catalog)
+	codex, state, err := openOutput(codex, file)
 	if err != nil {
 		return SubResult{}, err
 	}
@@ -113,7 +101,7 @@ func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
 		return SubResult{}, err
 	}
 	if !bytes.Equal(pending, state.built) {
-		return SubResult{}, subRefuse("%s: carry the pending edit with lex absorb before lex sub", target)
+		return SubResult{}, subRefuse("%s: carry the pending edit with lex absorb before lex sub", state.copyPath)
 	}
 	want, err := subCopyDesired(state.copyText, edits, state.built, file)
 	if err != nil {
@@ -125,6 +113,26 @@ func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
 	}
 	state.reportWritten()
 	return result, nil
+}
+
+// subApplyEdits applies edits one after another to the fragments in raws and returns the file they rebuild.
+func subApplyEdits(layout subLayout, cur []byte, edits []edit.Edit, raws map[string][]byte, file string, rebuild func() (subLayout, error)) ([]byte, error) {
+	for _, change := range edits {
+		next, err := subApplyEdit(layout, cur, change, raws, file)
+		if err != nil {
+			return nil, err
+		}
+		layout, err = rebuild()
+		if err != nil {
+			return nil, subRefuse("%s: %s: the edited fragments do not build: %v", file, change.Origin, err)
+		}
+		if !bytes.Equal(layout.out, next) {
+			line, wantLine, builtLine := firstDiff(next, layout.out)
+			return nil, subRefuse("%s: %s: the edited fragments would not rebuild the edited file: first differing line %d: wanted %q, built %q", file, change.Origin, line, trunc(wantLine), trunc(builtLine))
+		}
+		cur = next
+	}
+	return cur, nil
 }
 
 // subInternal applies edits to the output file; with state, file is the worktree copy of that output, and the build with
@@ -151,10 +159,7 @@ func subInternal(codex, file string, edits []edit.Edit, state *worktreeOutput, w
 	if err != nil {
 		return SubResult{}, fmt.Errorf("%s: %w", file, err)
 	}
-	output := target
-	if state != nil {
-		actual, output = bytes.Clone(state.built), state.main
-	}
+	actual, output := state.source(target, actual)
 	if err := rejectForeignOutput(codex, target, actual); err != nil {
 		return SubResult{}, err
 	}
@@ -189,21 +194,11 @@ func subInternal(codex, file string, edits []edit.Edit, state *worktreeOutput, w
 		line, fileLine, builtLine := firstDiff(actual, layout.out)
 		return SubResult{}, subRefuse("%s: file differs from its build at line %d: file %q, built %q; carry that edit over first (lex absorb) or drop it (lex build --force)", file, line, trunc(fileLine), trunc(builtLine))
 	}
-	cur := actual
-	for _, change := range edits {
-		next, err := subApplyEdit(layout, cur, change, raws, file)
-		if err != nil {
-			return SubResult{}, err
-		}
-		layout, err = subBuildLayout(codex, selected, m, enabled, read)
-		if err != nil {
-			return SubResult{}, subRefuse("%s: %s: the edited fragments do not build: %v", file, change.Origin, err)
-		}
-		if !bytes.Equal(layout.out, next) {
-			line, wantLine, builtLine := firstDiff(next, layout.out)
-			return SubResult{}, subRefuse("%s: %s: the edited fragments would not rebuild the edited file: first differing line %d: wanted %q, built %q", file, change.Origin, line, trunc(wantLine), trunc(builtLine))
-		}
-		cur = next
+	cur, err := subApplyEdits(layout, actual, edits, raws, file, func() (subLayout, error) {
+		return subBuildLayout(codex, selected, m, enabled, read)
+	})
+	if err != nil {
+		return SubResult{}, err
 	}
 	if err := subCheckStructure(file, orig, raws); err != nil {
 		return SubResult{}, err

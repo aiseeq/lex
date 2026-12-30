@@ -920,7 +920,7 @@ type editWarningSnapshot struct {
 func GitStatusEnv() ([]string, error) {
 	env, err := gitroot.CleanLocalEnv(os.Environ())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("prepare the git environment: %w", err)
 	}
 	return append(gitroot.Without(env, []string{"LC_ALL", "GIT_OPTIONAL_LOCKS"}), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0"), nil
 }
@@ -1533,27 +1533,15 @@ type AbsorbOptions struct {
 }
 
 func Absorb(codex, file string, options AbsorbOptions) error {
-	codex, err := canonicalCodex(codex, false)
-	if err != nil {
-		return err
-	}
-	target, err := filepath.Abs(file)
-	if err != nil {
-		return fmt.Errorf("resolve output path: %w", err)
-	}
-	catalog, err := listManifestCatalog(codex)
-	if err != nil {
-		return err
-	}
-	state, err := resolveWorktreeCopy(codex, target, catalog)
+	codex, state, err := openOutput(codex, file)
 	if err != nil {
 		return err
 	}
 	if state == nil {
-		return absorbWithCanonicalCodex(codex, file, options, nil, nil)
+		return absorbWithCanonicalCodex(codex, file, options, nil)
 	}
 	if options.Force {
-		return subRefuse("%s: --force is not supported for a worktree copy", target)
+		return subRefuse("%s: --force is not supported for a worktree copy", state.copyPath)
 	}
 	return absorbWorktreeCopy(codex, file, options, state)
 }
@@ -1578,6 +1566,7 @@ func absorbWorktreeCopy(codex, file string, options AbsorbOptions, state *worktr
 		fmt.Fprintf(os.Stderr, "updated worktree copy %s from the codex; the fragments did not change; the main output is %s\n", state.copyPath, state.main)
 		return nil
 	}
+	state.text = merged
 	var before map[string][]byte
 	options.beforeWrite = func() error {
 		if err := state.recheck(); err != nil {
@@ -1586,7 +1575,7 @@ func absorbWorktreeCopy(codex, file string, options AbsorbOptions, state *worktr
 		before, err = snapshotWorktreeAbsorb(codex, state)
 		return err
 	}
-	err = absorbWithCanonicalCodex(codex, file, options, state, merged)
+	err = absorbWithCanonicalCodex(codex, file, options, state)
 	if err == nil {
 		items = append(items, subWriteItem{path: state.main, data: merged, old: state.mainText, existed: true})
 		err = subCommit(codex, items, state.main, merged)
@@ -1620,8 +1609,8 @@ func AbsorbWithPaths(codex, file string, options AbsorbOptions) ([]string, error
 	return changedCodexFiles(before, after), err
 }
 
-// absorbWithCanonicalCodex absorbs file; with state, file is a worktree copy and merged is the text to absorb for it.
-func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions, state *worktreeOutput, merged []byte) error {
+// absorbWithCanonicalCodex absorbs file; with state, file is a worktree copy and state.text is absorbed for it.
+func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions, state *worktreeOutput) error {
 	catalog, err := listManifestCatalog(codex)
 	if err != nil {
 		return err
@@ -1634,10 +1623,7 @@ func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions, state *
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
-	output := target
-	if state != nil {
-		actual, output = bytes.Clone(merged), state.main
-	}
+	actual, output := state.source(target, actual)
 	if err := rejectForeignOutput(codex, target, actual); err != nil {
 		return err
 	}

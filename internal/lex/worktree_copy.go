@@ -30,22 +30,47 @@ type worktreeOutput struct {
 	record              copyRecord
 	base, built         []byte
 	mainText, copyText  []byte
+	// text stands for the main output while a command works: the build, or for absorb the merge of the copy into it.
+	text []byte
+}
+
+// errNotLinkedWorktree says that a path is no worktree copy: a manifest output itself, a main checkout or no Git at all.
+var errNotLinkedWorktree = errors.New("path is not in a linked worktree")
+
+// openOutput resolves the codex and, when file is a worktree copy of a manifest output, the state of that copy.
+func openOutput(codex, file string) (string, *worktreeOutput, error) {
+	codex, err := canonicalCodex(codex, false)
+	if err != nil {
+		return "", nil, err
+	}
+	target, err := filepath.Abs(file)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve output path: %w", err)
+	}
+	catalog, err := listManifestCatalog(codex)
+	if err != nil {
+		return "", nil, err
+	}
+	state, err := resolveWorktreeCopy(codex, target, catalog)
+	if errors.Is(err, errNotLinkedWorktree) {
+		return codex, nil, nil
+	}
+	return codex, state, err
 }
 
 // resolveWorktreeCopy reports the state of target when it is the copy of a manifest output in a linked worktree.
-// It returns nil when target is itself a manifest output or no copy of one: the caller then works on the path as given.
+// It returns errNotLinkedWorktree when the command must work on the path as given.
 func resolveWorktreeCopy(codex, target string, catalog *manifestCatalog) (*worktreeOutput, error) {
-	_, _, missing := catalog.findOutputManifest(target)
-	if missing == nil {
-		return nil, nil
+	if _, _, err := catalog.findOutputManifest(target); err == nil {
+		return nil, errNotLinkedWorktree
 	}
-	tree, ok, err := linkedWorktreePath(target)
-	if err != nil || !ok {
+	tree, err := linkedWorktreePath(target)
+	if err != nil {
 		return nil, err
 	}
 	selected, m, err := catalog.findOutputManifest(tree.mainPath)
 	if err != nil {
-		return nil, missing
+		return nil, fmt.Errorf("%s is in a linked worktree: %w", target, err)
 	}
 	if insideTree(codex, tree.mainRoot) || insideTree(codex, tree.root) {
 		return nil, subRefuse("%s: codex is inside this repository; a worktree copy cannot be edited through it: carry the edit into %s", codex, tree.mainPath)
@@ -96,7 +121,7 @@ func prepareWorktreeOutput(codex, target, selected string, m manifest, tree link
 	if err != nil {
 		return nil, fmt.Errorf("read worktree copy: %w", err)
 	}
-	return &worktreeOutput{main: tree.mainPath, copyPath: target, key: key, base: []byte(base), baseCommit: baseCommit, record: record, built: built, mainText: mainText, copyText: copyText}, nil
+	return &worktreeOutput{main: tree.mainPath, copyPath: target, key: key, base: []byte(base), baseCommit: baseCommit, record: record, built: built, text: built, mainText: mainText, copyText: copyText}, nil
 }
 
 func (w *worktreeOutput) recheck() error {
@@ -133,6 +158,15 @@ func (w *worktreeOutput) writes(result []byte) ([]subWriteItem, error) {
 		{path: w.copyPath, data: bytes.Clone(result), old: bytes.Clone(w.copyText), existed: true, external: true},
 		{path: w.key, data: raw, old: old, existed: existed, external: true},
 	}, nil
+}
+
+// source returns the text a command works on and the manifest output it belongs to: the file itself, or for a
+// worktree copy its text field and the main output.
+func (w *worktreeOutput) source(target string, actual []byte) (text []byte, output string) {
+	if w == nil {
+		return actual, target
+	}
+	return bytes.Clone(w.text), w.main
 }
 
 func (w *worktreeOutput) reportWritten() {
@@ -232,9 +266,9 @@ func restoreWorktreeAbsorb(codex string, w *worktreeOutput, before map[string][]
 }
 
 func gitOutput(root string, args ...string) (string, error) {
-	env, err := gitroot.CleanLocalEnv(os.Environ())
+	env, err := GitStatusEnv()
 	if err != nil {
-		return "", fmt.Errorf("prepare the git environment: %w", err)
+		return "", err
 	}
 	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
 	cmd.Env = env
@@ -441,56 +475,29 @@ func splitTextLines(data []byte) []string {
 	return parts
 }
 
+// lineHunks lists the edits that turn base into changed; an edit that keeps the number of lines is split into its lines.
 func lineHunks(base, changed []string) []textHunk {
-	n, m := len(base), len(changed)
-	dp := make([][]int, n+1)
-	for i := range dp {
-		dp[i] = make([]int, m+1)
-	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if base[i] == changed[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else {
-				dp[i][j] = max(dp[i+1][j], dp[i][j+1])
-			}
-		}
-	}
 	var edits []textHunk
-	i, j := 0, 0
-	for i < n || j < m {
-		if i < n && j < m && base[i] == changed[j] {
-			i++
-			j++
+	for _, hunk := range changedLineHunks(byteLines(base), byteLines(changed)) {
+		replacement := changed[hunk.newStart:hunk.newEnd]
+		if len(replacement) != hunk.oldEnd-hunk.oldStart {
+			edits = append(edits, textHunk{start: hunk.oldStart, end: hunk.oldEnd, replacement: replacement})
 			continue
 		}
-		start, end := i, i
-		var replacement []string
-		for i < n || j < m {
-			if i < n && j < m && base[i] == changed[j] {
-				break
-			}
-			if j < m && (i == n || dp[i][j+1] >= dp[i+1][j]) {
-				replacement = append(replacement, changed[j])
-				j++
-			} else {
-				i++
-				end = i
-			}
-		}
-		edits = append(edits, textHunk{start: start, end: end, replacement: replacement})
-	}
-	var split []textHunk
-	for _, h := range edits {
-		if h.end-h.start == len(h.replacement) && h.end > h.start {
-			for i, line := range h.replacement {
-				split = append(split, textHunk{start: h.start + i, end: h.start + i + 1, replacement: []string{line}})
-			}
-		} else {
-			split = append(split, h)
+		for i := range replacement {
+			at := hunk.oldStart + i
+			edits = append(edits, textHunk{start: at, end: at + 1, replacement: replacement[i : i+1]})
 		}
 	}
-	return split
+	return edits
+}
+
+func byteLines(lines []string) [][]byte {
+	out := make([][]byte, len(lines))
+	for i, line := range lines {
+		out[i] = []byte(line)
+	}
+	return out
 }
 
 // linkedWorktree is a path in a linked worktree and its place in the main checkout.
@@ -498,40 +505,40 @@ type linkedWorktree struct {
 	root, gitDir, mainRoot, rel, mainPath string
 }
 
-// linkedWorktreePath finds the linked worktree that holds target; ok is false in a main checkout and outside Git.
-func linkedWorktreePath(target string) (tree linkedWorktree, ok bool, err error) {
+// linkedWorktreePath finds the linked worktree that holds target, or returns errNotLinkedWorktree.
+func linkedWorktreePath(target string) (tree linkedWorktree, err error) {
 	if err := noSymlinkPath(target); err != nil {
-		return linkedWorktree{}, false, err
+		return linkedWorktree{}, err
 	}
 	dir := filepath.Dir(target)
 	out, err := gitLine(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 128 && strings.Contains(strings.ToLower(string(exit.Stderr)), "not a git repository") {
-			return linkedWorktree{}, false, nil
+			return linkedWorktree{}, errNotLinkedWorktree
 		}
-		return linkedWorktree{}, false, fmt.Errorf("find worktree for %s: %w", target, err)
+		return linkedWorktree{}, fmt.Errorf("find worktree for %s: %w", target, err)
 	}
 	lines := strings.Split(out, "\n")
 	if len(lines) != 3 {
-		return linkedWorktree{}, false, fmt.Errorf("find worktree for %s: unexpected git answer %q", target, out)
+		return linkedWorktree{}, fmt.Errorf("find worktree for %s: unexpected git answer %q", target, out)
 	}
 	tree.root, tree.gitDir = filepath.Clean(lines[0]), lines[1]
 	tree.mainRoot, err = gitroot.MainWorktreePath(tree.root, tree.gitDir, filepath.Clean(lines[2]), func(args ...string) (string, error) {
 		return gitLine(tree.root, args...)
 	})
 	if err != nil {
-		return linkedWorktree{}, false, fmt.Errorf("find the main checkout of %s: %w", tree.root, err)
+		return linkedWorktree{}, fmt.Errorf("find the main checkout of %s: %w", tree.root, err)
 	}
 	if filepath.Clean(tree.mainRoot) == tree.root {
-		return linkedWorktree{}, false, nil
+		return linkedWorktree{}, errNotLinkedWorktree
 	}
 	tree.rel, err = filepath.Rel(tree.root, target)
 	if err != nil {
-		return linkedWorktree{}, false, fmt.Errorf("map %s into the main checkout: %w", target, err)
+		return linkedWorktree{}, fmt.Errorf("map %s into the main checkout: %w", target, err)
 	}
 	tree.mainPath = filepath.Join(tree.mainRoot, tree.rel)
-	return tree, true, nil
+	return tree, nil
 }
 
 // branchPoint returns the later of the merge bases with the main checkout and with the upstream of its branch.
@@ -572,28 +579,18 @@ func (t linkedWorktree) branchPoint() (string, error) {
 	return "", fmt.Errorf("the merge bases with the main checkout (%s) and with %s (%s) have diverged", base, upstream, other)
 }
 
+// noSymlinkPath refuses a path with a symlink in it: its place in the worktree would not tell its place in the main checkout.
 func noSymlinkPath(path string) error {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	vol := filepath.VolumeName(abs)
-	rest := strings.TrimPrefix(abs, vol)
-	cur := vol + string(filepath.Separator)
-	for _, part := range strings.Split(strings.TrimPrefix(rest, string(filepath.Separator)), string(filepath.Separator)) {
-		if part == "" {
+	for cur := path; cur != filepath.Dir(cur); cur = filepath.Dir(cur) {
+		info, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		cur = filepath.Join(cur, part)
-		info, e := os.Lstat(cur)
-		if e != nil {
-			if os.IsNotExist(e) {
-				continue
-			}
-			return e
+		if err != nil {
+			return fmt.Errorf("check %s for symlinks: %w", path, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s: refusing worktree output through symlink", path)
+			return fmt.Errorf("%s: refusing worktree output through symlink %s", path, cur)
 		}
 	}
 	return nil
