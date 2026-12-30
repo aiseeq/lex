@@ -4141,10 +4141,7 @@ func checkDiskUnder(codex, under, tree string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	branch, err := newBranchFiles(codex, tree)
-	if err != nil {
-		return nil, err
-	}
+	branch := newBranchFiles(codex, tree)
 	for _, entry := range selected {
 		for _, link := range entry.links {
 			if problem := diskLinkProblem(link, tree != ""); problem != "" {
@@ -5231,7 +5228,7 @@ func (s *stagedPaths) stagedOutputAdvice(problem, codex, out string) string {
 func treeOutputAdvice(problem, codex, out, tree string, codexInMain bool) string {
 	mainOut, treeOut := strconv.Quote(out), strconv.Quote(tree)
 	if linked, err := linkedWorktreeAt(filepath.Dir(tree)); err == nil && !strings.Contains(problem, "lex absorb --force") {
-		if outside, err := linked.outside(codex); err == nil && outside {
+		if inRepository, err := linked.holds(codex); err == nil && !inRepository {
 			args := "--codex " + ShellQuoteArg(codex) + " "
 			problem = strings.ReplaceAll(problem, args+ShellQuoteArg(out)+"`", args+ShellQuoteArg(tree)+"`")
 			return problem + "; `lex build` rewrites " + mainOut + ", not " + treeOut

@@ -55,29 +55,14 @@ func findWorktreeCopy(codex, file string) (*worktreeCopy, error) {
 	if err != nil {
 		return nil, errNotWorktreeCopy
 	}
-	outside, err := tree.outside(codex)
+	inRepository, err := tree.holds(codex)
 	if err != nil {
 		return nil, err
 	}
-	if !outside {
+	if inRepository {
 		return nil, subRefuse("%s: the codex %s is in this repository, so a worktree copy cannot be edited through it: carry the edit into %s", target, codex, c.main)
 	}
 	return c, c.load(selected, m)
-}
-
-// outside reports whether codex is neither in the worktree nor in the main checkout.
-func (t linkedWorktree) outside(codex string) (bool, error) {
-	abs, err := filepath.Abs(codex)
-	if err != nil {
-		return false, fmt.Errorf("%s: resolve codex path: %w", codex, err)
-	}
-	for _, root := range []string{t.root, t.mainRoot} {
-		inside, err := pathUnder(resolvePath(abs), resolvePath(root))
-		if err != nil || inside {
-			return false, err
-		}
-	}
-	return true, nil
 }
 
 // load reads both files and the build, and refuses when the main output holds an edit of its own.
