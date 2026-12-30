@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -111,7 +112,7 @@ func subCommand(args []string) error {
 	}
 	result, err := lex.Sub(opts.codex, file, edits)
 	if err != nil {
-		return fmt.Errorf("%w\n%s", err, subFallback(opts, file))
+		return subRefusal(err, opts, file)
 	}
 	for _, path := range result.Shared {
 		fmt.Println("shared fragment: also rebuilt " + path)
@@ -125,6 +126,26 @@ func subCommand(args []string) error {
 	projectOutputs := append([]string{file}, result.Shared...)
 	printProjectRepositoryChanges(projectOutputs)
 	return nil
+}
+
+// subRefusal adds the way left after a refusal, when there is one.
+func subRefusal(err error, opts subOptions, file string) error {
+	advice := lex.AdviceEditFile
+	if refusal, ok := errors.AsType[*lex.SubRefusal](err); ok {
+		advice = refusal.Advice
+	}
+	if _, count := errors.AsType[*lex.SubCountError](err); count || errors.Is(err, lex.ErrNoManifestOutput) {
+		advice = lex.AdviceNone
+	}
+	switch advice {
+	case lex.AdviceNone:
+		return err
+	case lex.AdviceItem:
+		target := "--codex " + shellWord(opts.codex)
+		return fmt.Errorf("%w\nuse lex item, it changes which items the file has: lex item add %s --after ITEM --goal … --basis … -- TEXT %s; lex item del %s -- ITEM %s; lex item move %s --after ITEM -- ITEM %s",
+			err, target, shellWord(file), target, shellWord(file), target, shellWord(file))
+	}
+	return fmt.Errorf("%w\n%s", err, subFallback(opts, file))
 }
 
 // subFallback is the one-line fallback after a refusal: the same edit straight in the file, then absorb.

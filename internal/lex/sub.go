@@ -24,12 +24,28 @@ type SubResult struct {
 }
 
 // SubRefusal is a refused edit: nothing is written, and the edit can go the fallback way (sub on the file, then absorb).
-type SubRefusal struct{ Reason string }
+type SubRefusal struct {
+	Reason string
+	Advice SubAdvice
+}
+
+// SubAdvice is the way left after a refusal of lex sub.
+type SubAdvice int
+
+const (
+	AdviceEditFile SubAdvice = iota // the same edit in the file, then absorb
+	AdviceItem                      // lex item: the edit changes which items there are
+	AdviceNone                      // the reason says it all: an edit of the file would not be absorbed either
+)
 
 func (e *SubRefusal) Error() string { return e.Reason }
 
 func subRefuse(format string, args ...any) error {
 	return &SubRefusal{Reason: fmt.Sprintf(format, args...)}
+}
+
+func subRefuseAdvising(advice SubAdvice, format string, args ...any) error {
+	return &SubRefusal{Reason: fmt.Sprintf(format, args...), Advice: advice}
 }
 
 // Kinds of the pieces a built file is glued from.
@@ -74,69 +90,98 @@ func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
 	if err != nil {
 		return SubResult{}, err
 	}
-	return worktree.sub(edits)
+	var result SubResult
+	err = worktree.edit(func(main string) (err error) {
+		result, err = subOutput(codex, main, edits)
+		return err
+	})
+	return result, err
+}
+
+// openOutput is a manifest output that equals its build, with the fragments it is built from. raws holds the fragments
+// a command edits, orig the same fragments as they are on disk.
+type openOutput struct {
+	codex, file, target, selected string
+	catalog                       *manifestCatalog
+	m                             manifest
+	purpose                       bool // the build prints the purposes
+	orig, raws                    map[string][]byte
+	layout                        subLayout
+}
+
+func openManifestOutput(codex, file string) (*openOutput, error) {
+	catalog, err := listManifestCatalog(codex)
+	if err != nil {
+		return nil, err
+	}
+	target, err := filepath.Abs(file)
+	if err != nil {
+		return nil, fmt.Errorf("resolve output path: %w", err)
+	}
+	if info, e := os.Lstat(target); e != nil {
+		return nil, fmt.Errorf("%s: %w", file, e)
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		return nil, subRefuseAdvising(AdviceNone, "%s: refusing to write through symlink", file)
+	}
+	actual, err := os.ReadFile(target)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	if err := rejectForeignOutput(codex, target, actual); err != nil {
+		return nil, err
+	}
+	selected, m, err := catalog.findOutputManifest(target)
+	if err != nil {
+		return nil, err
+	}
+	setting, err := readPurposeConfig(codex, readCodexFile)
+	if err != nil {
+		return nil, err
+	}
+	o := &openOutput{codex: codex, file: file, target: target, selected: selected, catalog: catalog, m: m,
+		purpose: setting.Print && !m.purposeOff, orig: map[string][]byte{}, raws: map[string][]byte{}}
+	if o.layout, err = o.build(m); err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(actual, o.layout.out) {
+		line, fileLine, builtLine := firstDiff(actual, o.layout.out)
+		return nil, subRefuseAdvising(AdviceNone, "%s: file differs from its build at line %d: file %q, built %q; carry that edit over first (lex absorb) or drop it (lex build --force)", file, line, trunc(fileLine), trunc(builtLine))
+	}
+	return o, nil
+}
+
+// build builds the output of m from the edited fragments.
+func (o *openOutput) build(m manifest) (subLayout, error) {
+	return subBuildLayout(o.codex, o.selected, m, o.purpose, o.read)
+}
+
+func (o *openOutput) read(path string) ([]byte, error) {
+	if data, ok := o.raws[path]; ok {
+		return data, nil
+	}
+	data, err := readCodexFile(path)
+	if err != nil {
+		return nil, err
+	}
+	o.orig[path] = data
+	o.raws[path] = data
+	return data, nil
 }
 
 // subOutput edits file, a manifest output.
 func subOutput(codex, file string, edits []edit.Edit) (SubResult, error) {
-	catalog, err := listManifestCatalog(codex)
+	o, err := openManifestOutput(codex, file)
 	if err != nil {
 		return SubResult{}, err
 	}
-	target, err := filepath.Abs(file)
-	if err != nil {
-		return SubResult{}, fmt.Errorf("resolve output path: %w", err)
-	}
-	if info, e := os.Lstat(target); e != nil {
-		return SubResult{}, fmt.Errorf("%s: %w", file, e)
-	} else if info.Mode()&os.ModeSymlink != 0 {
-		return SubResult{}, subRefuse("%s: refusing to write through symlink", file)
-	}
-	actual, err := os.ReadFile(target)
-	if err != nil {
-		return SubResult{}, fmt.Errorf("%s: %w", file, err)
-	}
-	if err := rejectForeignOutput(codex, target, actual); err != nil {
-		return SubResult{}, err
-	}
-	selected, m, err := catalog.findOutputManifest(target)
-	if err != nil {
-		return SubResult{}, err
-	}
-	setting, err := readPurposeConfig(codex, readCodexFile)
-	if err != nil {
-		return SubResult{}, err
-	}
-	enabled := setting.Print && !m.purposeOff
-	orig := map[string][]byte{}
-	raws := map[string][]byte{}
-	read := func(path string) ([]byte, error) {
-		if data, ok := raws[path]; ok {
-			return data, nil
-		}
-		data, err := readCodexFile(path)
-		if err != nil {
-			return nil, err
-		}
-		orig[path] = data
-		raws[path] = data
-		return data, nil
-	}
-	layout, err := subBuildLayout(codex, selected, m, enabled, read)
-	if err != nil {
-		return SubResult{}, err
-	}
-	if !bytes.Equal(actual, layout.out) {
-		line, fileLine, builtLine := firstDiff(actual, layout.out)
-		return SubResult{}, subRefuse("%s: file differs from its build at line %d: file %q, built %q; carry that edit over first (lex absorb) or drop it (lex build --force)", file, line, trunc(fileLine), trunc(builtLine))
-	}
-	cur := actual
+	layout := o.layout
+	cur := layout.out
 	for _, change := range edits {
-		next, err := subApplyEdit(layout, cur, change, raws, file)
+		next, err := subApplyEdit(layout, cur, change, o.raws, file)
 		if err != nil {
 			return SubResult{}, err
 		}
-		layout, err = subBuildLayout(codex, selected, m, enabled, read)
+		layout, err = o.build(o.m)
 		if err != nil {
 			return SubResult{}, subRefuse("%s: %s: the edited fragments do not build: %v", file, change.Origin, err)
 		}
@@ -146,10 +191,10 @@ func subOutput(codex, file string, edits []edit.Edit) (SubResult, error) {
 		}
 		cur = next
 	}
-	if err := subCheckStructure(file, orig, raws); err != nil {
+	if err := subCheckStructure(file, o.orig, o.raws); err != nil {
 		return SubResult{}, err
 	}
-	return subWrite(codex, target, selected, cur, orig, raws, catalog)
+	return o.write(subChange{want: cur})
 }
 
 // subFragmentText is what an edited fragment holds: its body and its purpose.
@@ -177,10 +222,10 @@ func subCheckStructure(file string, orig, raws map[string][]byte) error {
 			return subRefuse("%s: the edit breaks fragment %s: %v", file, path, err)
 		}
 		if a, b := len(split(oldBody)), len(split(newBody)); a != b {
-			return subRefuse("%s: the edit changes the structure of fragment %s (%d units by the import split, now %d): a new item, paragraph or heading needs its own fragment with its own fields", file, path, a, b)
+			return subRefuseAdvising(AdviceItem, "%s: the edit changes the structure of fragment %s (%d units by the import split, now %d): a new item, paragraph or heading needs its own fragment with its own fields", file, path, a, b)
 		}
 		if a, b := subItemStarts(oldBody), subItemStarts(newBody); a != b {
-			return subRefuse("%s: the edit changes the structure of fragment %s (%d lines start an item or heading, now %d): a new item or heading needs its own fragment with its own fields", file, path, a, b)
+			return subRefuseAdvising(AdviceItem, "%s: the edit changes the structure of fragment %s (%d lines start an item or heading, now %d): a new item or heading needs its own fragment with its own fields", file, path, a, b)
 		}
 		changed = append(changed, subFragmentText{path: path,
 			old: subWords(oldBody, purposeValue(orig[path])), edited: subWords(newBody, purposeValue(data))})
@@ -210,7 +255,7 @@ func subRefuseMovedText(file string, changed []subFragmentText) error {
 		}
 		for _, i := range slices.Sorted(maps.Keys(got)) {
 			if i != k && 2*got[i] > totals[i] {
-				return subRefuse("%s: fragment %s would get %d of the %d words of fragment %s: moved text keeps the id, основание and снять_когда of the fragment it lands in", file, to.path, got[i], totals[i], changed[i].path)
+				return subRefuseAdvising(AdviceItem, "%s: fragment %s would get %d of the %d words of fragment %s: moved text keeps the id, основание and снять_когда of the fragment it lands in", file, to.path, got[i], totals[i], changed[i].path)
 			}
 		}
 	}
@@ -264,7 +309,11 @@ func subApplyEdit(layout subLayout, cur []byte, change edit.Edit, raws map[strin
 	for _, s := range starts {
 		got, err := layout.mapChange(s+p, s+len(old)-q, repl[p:len(repl)-q])
 		if err != nil {
-			return nil, subRefuse("%s: %s, match at line %d: %v", file, change.Origin, bytes.Count(cur[:s], []byte("\n"))+1, err)
+			advice := AdviceEditFile
+			if errors.Is(err, errFixedText) {
+				advice = AdviceNone
+			}
+			return nil, subRefuseAdvising(advice, "%s: %s, match at line %d: %v", file, change.Origin, bytes.Count(cur[:s], []byte("\n"))+1, err)
 		}
 		rawEdits = append(rawEdits, got...)
 	}
@@ -323,6 +372,8 @@ func subCommonEnds(a, b []byte) (int, int) {
 	return p, q
 }
 
+const headerLineLabel = "the lex header line"
+
 // subBuildLayout builds the manifest output as the build does and records where each piece of it comes from.
 func subBuildLayout(codex, manifestPath string, m manifest, enabled bool, read func(string) ([]byte, error)) (subLayout, error) {
 	var l subLayout
@@ -373,7 +424,7 @@ func subBuildLayout(codex, manifestPath string, m manifest, enabled bool, read f
 		add(body[lineEnd:], subBody, "", p, bodyAt+lineEnd)
 	}
 	if m.header {
-		l.insertFixed(frontMatterOffset(l.out), generatedMarker(manifestPath), "the lex header line")
+		l.insertFixed(frontMatterOffset(l.out), generatedMarker(manifestPath), headerLineLabel)
 	}
 	want, err := manifestBodyWithRead(codex, m, read)
 	if err != nil {
@@ -463,8 +514,11 @@ func (l subLayout) segmentRaw(seg subSegment, from, to int, text []byte) subRawE
 	return subRawEdit{path: seg.path, start: seg.raw + from - seg.start, end: seg.raw + to - seg.start, text: text}
 }
 
+// errFixedText says that the build prints a text by itself.
+var errFixedText = errors.New("which no fragment holds")
+
 func fixedRefusal(seg subSegment) error {
-	return fmt.Errorf("the edit changes %s, which no fragment holds", seg.label)
+	return fmt.Errorf("the edit changes %s, %w", seg.label, errFixedText)
 }
 
 // mapChange traces the change of out[a:b] to repl into fragment edits.
@@ -677,17 +731,26 @@ type subWriteItem struct {
 	allowed bool
 	old     []byte
 	existed bool
+	remove  bool // delete the file instead of writing data
 }
 
-func subWrite(codex, target, selected string, want []byte, orig, raws map[string][]byte, catalog *manifestCatalog) (SubResult, error) {
+// subChange is what a command writes besides the edited fragments.
+type subChange struct {
+	want  []byte         // the output after the edit
+	parts []string       // the new parts of its manifest, nil when they stay
+	extra []subWriteItem // files written after the outputs
+}
+
+func (o *openOutput) write(change subChange) (SubResult, error) {
+	codex, orig, raws := o.codex, o.orig, o.raws
 	var fragPaths []string
 	for path, data := range raws {
-		if !bytes.Equal(orig[path], data) {
+		if old, exists := orig[path]; !exists || !bytes.Equal(old, data) {
 			fragPaths = append(fragPaths, path)
 		}
 	}
 	sort.Strings(fragPaths)
-	if len(fragPaths) == 0 {
+	if len(fragPaths) == 0 && change.parts == nil {
 		return SubResult{}, nil
 	}
 	changed := map[string]string{} // fragment id → path
@@ -698,17 +761,19 @@ func subWrite(codex, target, selected string, want []byte, orig, raws map[string
 			return SubResult{}, fmt.Errorf("%s: place fragment in the codex: %w", path, err)
 		}
 		changed[strings.TrimSuffix(filepath.ToSlash(rel), ".md")] = path
-		items = append(items, subWriteItem{path: path, data: raws[path], old: orig[path], existed: true, allowed: true})
+		old, exists := orig[path]
+		items = append(items, subWriteItem{path: path, data: raws[path], old: old, existed: exists, allowed: true})
 	}
-	plan := subRebuildPlan{codex: codex, selected: selected, want: want, orig: orig, raws: raws, changed: changed}
+	plan := subRebuildPlan{codex: codex, selected: o.selected, want: change.want, parts: change.parts, orig: orig, raws: raws, changed: changed}
 	var result SubResult
 	var outputs []subWriteItem
-	for _, mp := range catalog.paths {
+	for _, mp := range o.catalog.paths {
 		m, err := readManifest(mp)
 		if err != nil {
 			return SubResult{}, err
 		}
-		if !slices.ContainsFunc(m.parts, func(id string) bool { return changed[id] != "" }) {
+		newParts := mp == o.selected && change.parts != nil
+		if !newParts && !slices.ContainsFunc(m.parts, func(id string) bool { return changed[id] != "" }) {
 			continue
 		}
 		manifestItem, output, err := plan.rebuild(mp, m)
@@ -717,15 +782,18 @@ func subWrite(codex, target, selected string, want []byte, orig, raws map[string
 		}
 		items = append(items, manifestItem)
 		outputs = append(outputs, output)
-		if mp != selected {
+		if mp != o.selected {
 			result.Shared = append(result.Shared, output.path)
 		}
 		result.Changed = append(result.Changed, mp)
 	}
 	result.Changed = append(result.Changed, fragPaths...)
+	for _, item := range change.extra {
+		result.Changed = append(result.Changed, item.path)
+	}
 	sort.Strings(result.Changed)
 	sort.Strings(result.Shared)
-	if err := subCommit(codex, append(items, outputs...), target, want); err != nil {
+	if err := subCommit(codex, slices.Concat(items, outputs, change.extra), o.target, change.want); err != nil {
 		return SubResult{}, err
 	}
 	return result, nil
@@ -735,6 +803,7 @@ func subWrite(codex, target, selected string, want []byte, orig, raws map[string
 type subRebuildPlan struct {
 	codex, selected string
 	want            []byte
+	parts           []string // the new parts of the selected manifest, nil when they stay
 	orig, raws      map[string][]byte
 	changed         map[string]string
 }
@@ -763,11 +832,15 @@ func (p subRebuildPlan) built(mp string, m manifest, edited bool) ([]byte, error
 	return body, nil
 }
 
-// rebuild returns the new manifest and output of mp, a manifest that uses an edited fragment.
+// rebuild returns the new manifest and output of mp, a manifest that uses an edited fragment or gets new parts.
 func (p subRebuildPlan) rebuild(mp string, m manifest) (subWriteItem, subWriteItem, error) {
 	oldBuilt, err := p.built(mp, m, false)
 	if err != nil {
 		return subWriteItem{}, subWriteItem{}, err
+	}
+	if mp == p.selected && p.parts != nil {
+		m.parts = p.parts
+		maps.DeleteFunc(m.fragmentHashes, func(id, _ string) bool { return !slices.Contains(m.parts, id) })
 	}
 	newBuilt, err := p.built(mp, m, true)
 	if err != nil {
@@ -797,7 +870,7 @@ func (p subRebuildPlan) rebuild(mp string, m manifest) (subWriteItem, subWriteIt
 // currentOutput reads the output of mp; another output of a shared fragment must hold no edits the build would drop.
 func (p subRebuildPlan) currentOutput(mp string, m manifest, oldBuilt []byte) ([]byte, bool, error) {
 	if info, err := os.Lstat(m.out); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return nil, false, subRefuse("%s: output built from the edited fragment is a symlink; refusing to write through it", m.out)
+		return nil, false, subRefuseAdvising(AdviceNone, "%s: output built from the edited fragment is a symlink; refusing to write through it", m.out)
 	}
 	current, err := os.ReadFile(m.out)
 	if os.IsNotExist(err) {
@@ -813,59 +886,74 @@ func (p subRebuildPlan) currentOutput(mp string, m manifest, oldBuilt []byte) ([
 		return nil, false, err
 	}
 	if !bytes.Equal(current, oldBuilt) && !outputMatchesGenerated(current, oldBuilt, m.header, mp) {
-		return nil, false, subRefuse("%s: this output also uses the edited fragment and has edits that are not in the fragments; let them be carried over first (lex absorb) or drop them (lex build --force)", m.out)
+		return nil, false, subRefuseAdvising(AdviceNone, "%s: this output also uses the edited fragment and has edits that are not in the fragments; let them be carried over first (lex absorb) or drop them (lex build --force)", m.out)
 	}
 	return current, true, nil
 }
 
-// subCommit writes items in order; on a failed write, or when target does not end up equal to want, it restores every
-// written file.
+// subDisk is how subCommit changes files; a test makes it fail. It has no guard of the codex: subCommit checks every path
+// before the first write, and the guard reads the manifests, which a failed write may leave broken.
+var subDisk = struct {
+	write  func(path string, data []byte, mode os.FileMode) error
+	remove func(path string) error
+}{os.WriteFile, os.Remove}
+
+func (item subWriteItem) allowedPaths() []string {
+	if item.allowed {
+		return []string{item.path}
+	}
+	return nil
+}
+
+func (item subWriteItem) apply() error {
+	if item.remove {
+		if err := subDisk.remove(item.path); err != nil {
+			return fmt.Errorf("delete: %w", err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(item.path), directoryMode); err != nil {
+		return fmt.Errorf("create directory: %w", err)
+	}
+	return subDisk.write(item.path, item.data, fileMode)
+}
+
+// restore puts the file back as it was before apply, which may have failed halfway.
+func (item subWriteItem) restore() error {
+	now, err := os.ReadFile(item.path)
+	switch {
+	case errors.Is(err, os.ErrNotExist) && !item.existed, err == nil && item.existed && bytes.Equal(now, item.old):
+		return nil
+	case !item.existed:
+		return subDisk.remove(item.path)
+	}
+	return subDisk.write(item.path, item.old, fileMode)
+}
+
+// subCommit applies items in order; on a failure, or when target does not end up equal to want, it puts every touched
+// file back, the one that failed too.
 func subCommit(codex string, items []subWriteItem, target string, want []byte) error {
 	for _, item := range items {
-		var allowed []string
-		if item.allowed {
-			allowed = []string{item.path}
-		}
-		if err := checkCodexWrite(codex, item.path, allowed...); err != nil {
+		if err := checkCodexWrite(codex, item.path, item.allowedPaths()...); err != nil {
 			return err
 		}
 	}
-	var written []subWriteItem
-	rollback := func(cause error) error {
+	rollback := func(touched []subWriteItem, cause error) error {
 		problems := []error{cause}
-		for i := len(written) - 1; i >= 0; i-- {
-			item := written[i]
-			var err error
-			if item.existed {
-				var allowed []string
-				if item.allowed {
-					allowed = []string{item.path}
-				}
-				err = writeCodexFile(codex, item.path, item.old, allowed...)
-			} else {
-				err = os.Remove(item.path)
-			}
-			if err != nil {
+		for _, item := range slices.Backward(touched) {
+			if err := item.restore(); err != nil {
 				problems = append(problems, fmt.Errorf("%s: restore: %w", item.path, err))
 			}
 		}
 		return errors.Join(problems...)
 	}
-	for _, item := range items {
-		if err := os.MkdirAll(filepath.Dir(item.path), directoryMode); err != nil {
-			return rollback(fmt.Errorf("%s: create directory: %w", filepath.Dir(item.path), err))
+	for i, item := range items {
+		if err := item.apply(); err != nil {
+			return rollback(items[:i+1], fmt.Errorf("%s: %w", item.path, err))
 		}
-		var allowed []string
-		if item.allowed {
-			allowed = []string{item.path}
-		}
-		if err := writeCodexFile(codex, item.path, item.data, allowed...); err != nil {
-			return rollback(fmt.Errorf("%s: %w", item.path, err))
-		}
-		written = append(written, item)
 	}
 	if after, err := os.ReadFile(target); err != nil || !bytes.Equal(after, want) {
-		return rollback(subRefuse("%s: after the rebuild the file differs from the edited file; every write was undone", target))
+		return rollback(items, subRefuse("%s: after the rebuild the file differs from the edited file; every write was undone", target))
 	}
 	return nil
 }

@@ -3530,6 +3530,9 @@ func (catalog *manifestCatalog) update(path string, m manifest) {
 	catalog.indexed = false
 }
 
+// ErrNoManifestOutput says that no manifest of the codex builds a file.
+var ErrNoManifestOutput = errors.New("no manifest output")
+
 func (catalog *manifestCatalog) findOutputManifest(target string) (string, manifest, error) {
 	for _, path := range catalog.paths {
 		m, err := catalog.read(path)
@@ -3540,7 +3543,7 @@ func (catalog *manifestCatalog) findOutputManifest(target string) (string, manif
 			return path, m, nil
 		}
 	}
-	return "", manifest{}, fmt.Errorf("%s: no manifest output", target)
+	return "", manifest{}, fmt.Errorf("%s: %w", target, ErrNoManifestOutput)
 }
 
 // buildIndex indexes only manifests already in items; manifestsUsing reads

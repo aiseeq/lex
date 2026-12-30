@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/aiseeq/akit/v2/edit"
 )
 
 // errNotWorktreeCopy says that a path is not the copy of a manifest output in a linked worktree.
@@ -60,7 +58,7 @@ func findWorktreeCopy(codex, file string) (*worktreeCopy, error) {
 		return nil, err
 	}
 	if inRepository {
-		return nil, subRefuse("%s: the codex %s is in this repository, so a worktree copy cannot be edited through it: carry the edit into %s", target, codex, c.main)
+		return nil, subRefuseAdvising(AdviceNone, "%s: the codex %s is in this repository, so a worktree copy cannot be edited through it: carry the edit into %s", target, codex, c.main)
 	}
 	return c, c.load(selected, m)
 }
@@ -86,7 +84,7 @@ func (c *worktreeCopy) load(selected string, m manifest) error {
 	c.built = layout.out
 	if !bytes.Equal(main, c.built) {
 		line, fileLine, builtLine := firstDiff(main, c.built)
-		return subRefuse("%s: %s, the file the codex builds, differs from its build at line %d (file %q, built %q): settle that edit first (lex check names it); nothing is written", c.path, c.main, line, trunc(fileLine), trunc(builtLine))
+		return subRefuseAdvising(AdviceNone, "%s: %s, the file the codex builds, differs from its build at line %d (file %q, built %q): settle that edit first (lex check names it); nothing is written", c.path, c.main, line, trunc(fileLine), trunc(builtLine))
 	}
 	return nil
 }
@@ -110,17 +108,20 @@ func readWritableFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-// sub edits the main output when the copy equals it, and gives the copy the result.
-func (c *worktreeCopy) sub(edits []edit.Edit) (SubResult, error) {
+// edit lets act edit the main output when the copy equals it, and gives the copy the result.
+func (c *worktreeCopy) edit(act func(main string) error) error {
 	if !bytes.Equal(c.text, c.built) {
 		line, copyLine, builtLine := firstDiff(c.text, c.built)
-		return SubResult{}, subRefuse("%s: the copy differs from the codex build at line %d (copy %q, built %q): run `%s` first, it carries the edit of the copy or updates a copy without one", c.path, line, trunc(copyLine), trunc(builtLine), c.absorbCommand())
+		return subRefuseAdvising(AdviceNone, "%s: the copy differs from the codex build at line %d (copy %q, built %q): run `%s` first, it carries the edit of the copy or updates a copy without one", c.path, line, trunc(copyLine), trunc(builtLine), c.absorbCommand())
 	}
-	result, err := subOutput(c.codex, c.main, edits)
+	err := act(c.main)
+	if refusal, ok := errors.AsType[*SubRefusal](err); ok && refusal.Advice == AdviceEditFile {
+		return subRefuseAdvising(AdviceNone, "%s", refusal.Reason) // absorb may refuse an edit of the copy itself
+	}
 	if err != nil {
-		return result, err
+		return err
 	}
-	return result, c.takeMain()
+	return c.takeMain()
 }
 
 func (c *worktreeCopy) absorbCommand() string {

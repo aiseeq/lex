@@ -259,13 +259,22 @@ func readLostCodeLinks(codex string) ([]lostCodeLink, error) {
 }
 
 func saveLostCodeLinks(codex string, old preservedFragmentHeader) error {
+	lost, err := addLostCodeLinks(codex, old)
+	if err != nil || lost == nil {
+		return err
+	}
+	return writeLostCodeLinks(codex, lost)
+}
+
+// addLostCodeLinks returns the recorded lost links with the links of old, or nil when old has none.
+func addLostCodeLinks(codex string, old preservedFragmentHeader) ([]lostCodeLink, error) {
 	links, _ := codeLinks(old.header)
 	if len(links) == 0 {
-		return nil
+		return nil, nil
 	}
 	lost, err := readLostCodeLinks(codex)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, link := range links {
 		entry := lostCodeLink{Fragment: old.id, Target: link.Target}
@@ -273,15 +282,23 @@ func saveLostCodeLinks(codex string, old preservedFragmentHeader) error {
 			lost = append(lost, entry)
 		}
 	}
-	return writeLostCodeLinks(codex, lost)
+	return lost, nil
+}
+
+func encodeLostCodeLinks(lost []lostCodeLink) ([]byte, error) {
+	b, err := json.MarshalIndent(lost, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode lost code links: %w", err)
+	}
+	return append(b, '\n'), nil
 }
 
 func writeLostCodeLinks(codex string, lost []lostCodeLink) error {
-	b, err := json.MarshalIndent(lost, "", "  ")
+	b, err := encodeLostCodeLinks(lost)
 	if err != nil {
-		return fmt.Errorf("encode lost code links: %w", err)
+		return err
 	}
-	return writeCodexFile(codex, lostCodePath(codex), append(b, '\n'))
+	return writeCodexFile(codex, lostCodePath(codex), b)
 }
 
 // CodeDebt lists mismatches and links whose fragments disappeared.

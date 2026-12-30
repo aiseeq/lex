@@ -60,30 +60,36 @@ func TestSubCommandEditsFragment(t *testing.T) {
 	}
 }
 
-func TestSubCommandRefusalNamesFallback(t *testing.T) {
+// A refusal advises only a way that works: the header line, a wrong count and a foreign file have none.
+func TestSubCommandRefusalAdvice(t *testing.T) {
 	codex, output := subHeaderFixture(t)
 	before, _ := os.ReadFile(output)
-	_, err := captureRun(t, "sub", "--codex", codex, "собран из", "взят из", output)
-	if err == nil {
-		t.Fatal("header edit accepted")
+	foreign := filepath.Join(t.TempDir(), "foreign.md")
+	if err := os.WriteFile(foreign, before, 0644); err != nil {
+		t.Fatal(err)
 	}
-	if exitCode(err) != 1 {
-		t.Fatalf("exit code = %d", exitCode(err))
+	for _, c := range []struct{ old, repl, file, want, advice string }{
+		{"собран из", "взят из", output, "lex header", ""},
+		{"нет такого текста", "x", output, "found 0", ""},
+		{"Original rule.", "x", foreign, "", ""},
+		{"Original rule.", "Original rule.\n\nSecond rule.", output, "structure of fragment", "lex item add "},
+	} {
+		_, err := captureRun(t, "sub", "--codex", codex, c.old, c.repl, c.file)
+		if err == nil || exitCode(err) != 1 || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%q: err = %v, want exit 1 and %q", c.old, err, c.want)
+		}
+		if strings.Contains(err.Error(), "fallback: ") || c.advice == "" && strings.Contains(err.Error(), "lex item") || !strings.Contains(err.Error(), c.advice) {
+			t.Errorf("%q: advice in %q, want %q", c.old, err, c.advice)
+		}
 	}
-	lines := strings.Split(err.Error(), "\n")
-	if len(lines) != 2 || !strings.Contains(lines[0], "lex header") {
-		t.Fatalf("refusal = %q", err.Error())
-	}
-	if !strings.HasPrefix(lines[1], "fallback: ") || !strings.Contains(lines[1], "sub -- ") || !strings.Contains(lines[1], "&& lex absorb --codex "+codex+" "+output) {
-		t.Fatalf("fallback line = %q", lines[1])
+	opts := subOptions{codex: codex, want: 1, positional: []string{"a", "b", output}}
+	advice := subRefusal(&lex.SubRefusal{Reason: "refused"}, opts, output).Error()
+	if !strings.HasPrefix(advice, "refused\nfallback: ") || !strings.Contains(advice, "&& lex absorb --codex "+codex+" "+output) {
+		t.Errorf("fallback = %q", advice)
 	}
 	after, _ := os.ReadFile(output)
 	if !bytes.Equal(before, after) {
 		t.Fatal("refused sub changed the file")
-	}
-	_, err = captureRun(t, "sub", "--codex", codex, "нет такого текста", "x", output)
-	if err == nil || exitCode(err) != 1 || !strings.Contains(err.Error(), "found 0") || !strings.Contains(err.Error(), "fallback: ") {
-		t.Fatalf("count refusal = %v", err)
 	}
 	for _, args := range [][]string{
 		{"sub", "--codex", codex, "a", "b"},
@@ -241,8 +247,8 @@ func TestSubFallbackQuotesLineBreaks(t *testing.T) {
 		}
 	}
 	codex, output := subHeaderFixture(t)
-	_, err = captureRun(t, "sub", "--codex", codex, "no such\ntext", "x\n", output)
-	if err == nil || !strings.Contains(err.Error(), "sub -- $'no such\\ntext' $'x\\n' ") {
-		t.Fatalf("fallback = %v", err)
+	opts := subOptions{codex: codex, want: 1, positional: []string{"no such\ntext", "x\n", output}}
+	if got := subFallback(opts, output); !strings.Contains(got, "sub -- $'no such\\ntext' $'x\\n' ") {
+		t.Fatalf("fallback = %v", got)
 	}
 }

@@ -434,6 +434,17 @@ func TestGuideFlagsExist(t *testing.T) {
 			}
 			continue
 		}
+		isPlace := flag == "--after" || flag == "--before"
+		if isPlace || itemFieldFlags[flag] != "" {
+			args := []string{"add", "--codex", "codex", flag, "value", "text", "file"}
+			if !isPlace {
+				args = append(args, "--after", "item")
+			}
+			if _, _, err := parseItemArguments(args); err != nil {
+				t.Errorf("documented flag %s is rejected by lex item: %v", flag, err)
+			}
+			continue
+		}
 		command := "build"
 		args := []string{command, "--codex", "codex", flag}
 		switch flag {
