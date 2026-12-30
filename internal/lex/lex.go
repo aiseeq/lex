@@ -1227,11 +1227,11 @@ func buildManifestBody(codex string, m manifest) ([]byte, error) {
 }
 
 func manifestBodyWithReadMode(codex string, m manifest, read func(string) ([]byte, error), tolerateHeaderFindings bool) ([]byte, error) {
-	enabled, err := readPurposeSetting(codex, read)
+	setting, err := readPurposeConfig(codex, read)
 	if err != nil {
 		return nil, err
 	}
-	enabled = enabled && !m.purposeOff
+	enabled := setting.Print && !m.purposeOff
 	var out []byte
 	for i, id := range m.parts {
 		p := filepath.Join(codex, "frag", filepath.FromSlash(id)+".md")
@@ -1599,11 +1599,11 @@ func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions) error {
 		return restoreDeletedHeader(selected, m, fileBytes, built)
 	}
 	warnSnapshot := snapshotAbsorbEditWarning(target, codex, selected, m, fileBytes)
-	purposeEnabled, err := readPurposeSetting(codex, read)
+	setting, err := readPurposeConfig(codex, read)
 	if err != nil {
 		return err
 	}
-	purposeEnabled = purposeEnabled && !m.purposeOff
+	purposeEnabled := setting.Print && !m.purposeOff
 	if moved, err := tryAbsorbPurePartMove(codex, selected, m, purposeEnabled, actual, fileBytes, options, catalog); moved || err != nil {
 		return warnAfterAbsorb(err, target, warnSnapshot)
 	}
@@ -4216,11 +4216,11 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 	if err != nil {
 		return nil, err
 	}
-	purposeEnabled, err := diskPurposeSetting(codex)
+	setting, err := readPurposeConfig(codex, readCodexFile)
 	if err != nil {
 		return nil, err
 	}
-	checker.purpose = purposeEnabled
+	checker.purpose = setting.Print
 	referenced := map[string]bool{}
 	codeCache := codeTargetCache{}
 	for _, entry := range selected {
@@ -4237,7 +4237,7 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 			}
 			return b, err
 		}
-		body, missing, draftWarnings := checkedManifestBody(codex, entry.path, entry.m, referenced, read, purposeEnabled, codeCache)
+		body, missing, draftWarnings := checkedManifestBody(codex, entry.path, entry.m, referenced, read, setting, codeCache)
 		warnings = append(warnings, draftWarnings...)
 		problems = append(problems, missing...)
 		if len(missing) > 0 {
@@ -4285,11 +4285,11 @@ func checkDisk(codex string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	purposeEnabled, err := diskPurposeSetting(codex)
+	setting, err := readPurposeConfig(codex, readCodexFile)
 	if err != nil {
 		return nil, err
 	}
-	checker.purpose = purposeEnabled
+	checker.purpose = setting.Print
 	catalog, err := listManifestCatalog(codex)
 	if err != nil {
 		return nil, err
@@ -4304,7 +4304,7 @@ func checkDisk(codex string) ([]string, error) {
 			continue
 		}
 		problems = append(problems, diskLinkProblems(m.links, false)...)
-		body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, readCodexFile, purposeEnabled, codeCache)
+		body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, readCodexFile, setting, codeCache)
 		warnings = append(warnings, draftWarnings...)
 		problems = append(problems, missing...)
 		if len(missing) > 0 {
@@ -4371,18 +4371,19 @@ func checkStaged(codex string, commit *stagedPaths) ([]string, error) {
 		}
 		return commit.read(path)
 	}
-	checker.purpose, err = readPurposeSetting(codex, readSetting)
+	setting, err := readPurposeConfig(codex, readSetting)
 	if err != nil {
 		return nil, err
 	}
+	checker.purpose = setting.Print
 	if commit.has(purposePath) {
 		head, headErr := exec.Command("git", "-C", commit.root, "show", "HEAD:"+commit.rel(purposePath)).Output()
 		if headErr == nil {
-			headValue, e := readPurposeSetting(codex, func(string) ([]byte, error) { return head, nil })
+			headSetting, e := readPurposeConfig(codex, func(string) ([]byte, error) { return head, nil })
 			if e != nil {
 				return nil, e
 			}
-			checker.purposeChanged = headValue != checker.purpose
+			checker.purposeChanged = headSetting.Print != checker.purpose
 		} else {
 			checker.purposeChanged = checker.purpose
 		}
@@ -4401,7 +4402,7 @@ func checkStaged(codex string, commit *stagedPaths) ([]string, error) {
 	codeCache := codeTargetCache{}
 	var warnings, problems []string
 	for _, path := range paths {
-		w, p, err := checkStagedManifest(commit, codex, path, referenced, checker, catalog, codeCache)
+		w, p, err := checkStagedManifest(commit, codex, path, referenced, setting, checker, catalog, codeCache)
 		if err != nil {
 			return nil, err
 		}
@@ -4426,7 +4427,7 @@ func stagedManifestTouched(commit *stagedPaths, codex, path string, m manifest, 
 
 // checkStagedManifest - проверка одного манифеста коммита; части каждого читаемого манифеста индекса
 // помечаются в referenced: манифест, удалённый в коммите, сюда не попадает, и его фрагменты станут сиротами.
-func checkStagedManifest(commit *stagedPaths, codex, path string, referenced map[string]bool, checker *toolChecker, catalog *manifestCatalog, codeCache codeTargetCache) (warnings, problems []string, err error) {
+func checkStagedManifest(commit *stagedPaths, codex, path string, referenced map[string]bool, setting purposeConfig, checker *toolChecker, catalog *manifestCatalog, codeCache codeTargetCache) (warnings, problems []string, err error) {
 	raw, rerr := commit.read(path)
 	if rerr != nil {
 		if commit.has(path) {
@@ -4476,7 +4477,7 @@ func checkStagedManifest(commit *stagedPaths, codex, path string, referenced map
 		}
 		return b, err
 	}
-	body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, read, checker.purpose, codeCache)
+	body, missing, draftWarnings := checkedManifestBody(codex, path, m, referenced, read, setting, codeCache)
 	warnings = append(warnings, draftWarnings...)
 	problems = append(problems, missing...)
 	if len(missing) == 0 {
@@ -4781,8 +4782,8 @@ func stagedDiskMissingFragments(commit *stagedPaths, paths, ids []string, manife
 	return missing
 }
 
-func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[string]bool, read func(string) ([]byte, error), purposeEnabled bool, codeCache codeTargetCache) ([]byte, []string, []string) {
-	purposeEnabled = purposeEnabled && !m.purposeOff
+func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[string]bool, read func(string) ([]byte, error), setting purposeConfig, codeCache codeTargetCache) ([]byte, []string, []string) {
+	purposeEnabled := setting.Print && !m.purposeOff
 	var body []byte
 	var problems, warnings []string
 	for _, id := range m.parts {
@@ -4801,7 +4802,7 @@ func checkedManifestBody(codex, manifestPath string, m manifest, referenced map[
 		if problem := conflictingRuleKindProblem(path, raw); problem != "" {
 			warnings = append(warnings, problem)
 		}
-		ruleWarnings, ruleErr := ruleFieldWarnings(codex, path, raw, filepath.Dir(m.out))
+		ruleWarnings, ruleErr := ruleFieldWarnings(codex, path, raw, setting, filepath.Dir(m.out))
 		warnings = append(warnings, ruleWarnings...)
 		if ruleErr != nil {
 			problems = append(problems, ruleErr.Error())
@@ -6056,12 +6057,12 @@ func fragmentHeaderField(line string) (string, string, bool) {
 	return field, strings.TrimSpace(value), true
 }
 
-func ruleFieldWarnings(codex, path string, raw []byte, extraRoots ...string) ([]string, error) {
+func ruleFieldWarnings(codex, path string, raw []byte, setting purposeConfig, extraRoots ...string) ([]string, error) {
 	values := fragmentHeaderValues(raw)
 	header := fragmentHeader(raw)
 	body := raw[len(header):]
 	var warnings []string
-	basisWarnings, err := basisPathWarnings(codex, path, values["основание"], extraRoots...)
+	basisWarnings, err := basisPathWarnings(codex, path, values["основание"], setting, extraRoots...)
 	warnings = append(warnings, basisWarnings...)
 	if reference := positionalReferenceInFragment(raw, values, header); reference != "" {
 		warnings = append(warnings, fmt.Sprintf("%s: ссылка по положению «%s» — назови цель по смыслу", path, reference))
@@ -6303,6 +6304,7 @@ func isRuleBasisWarning(warning string) bool {
 		strings.Contains(warning, genericRemovalWarning) ||
 		strings.Contains(warning, untilRemovalWarning) ||
 		strings.Contains(warning, basisPathWarning) ||
+		strings.Contains(warning, basisTemporaryWarning) ||
 		strings.Contains(warning, emptyFragmentWarning) ||
 		strings.Contains(warning, blankSeparatorWarning) ||
 		strings.HasSuffix(warning, permanentRuleNote)

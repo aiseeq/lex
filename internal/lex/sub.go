@@ -91,10 +91,11 @@ func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
 	if err != nil {
 		return SubResult{}, err
 	}
-	enabled, err := readPurposeSetting(codex, readCodexFile)
+	setting, err := readPurposeConfig(codex, readCodexFile)
 	if err != nil {
 		return SubResult{}, err
 	}
+	enabled := setting.Print && !m.purposeOff
 	orig := map[string][]byte{}
 	raws := map[string][]byte{}
 	read := func(path string) ([]byte, error) {
@@ -312,7 +313,6 @@ func subCommonEnds(a, b []byte) (int, int) {
 
 // subBuildLayout builds the manifest output as the build does and records where each piece of it comes from.
 func subBuildLayout(codex, manifestPath string, m manifest, enabled bool, read func(string) ([]byte, error)) (subLayout, error) {
-	enabled = enabled && !m.purposeOff
 	var l subLayout
 	add := func(text []byte, kind int, label, path string, raw int) {
 		if len(text) == 0 {

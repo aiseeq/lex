@@ -30,13 +30,17 @@ var basisEndpointRoots = map[string]bool{
 	"profile": true, "rest": true, "user": true, "users": true,
 }
 
-func basisPathWarnings(codex, fragment string, values []string, extraRoots ...string) ([]string, error) {
+func basisPathWarnings(codex, fragment string, values []string, config purposeConfig, extraRoots ...string) ([]string, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
 	var warnings []string
 	var lookupErrors []error
 	seen := map[string]struct{}{}
+	temporary, err := temporaryBasisDirectories(codex, config.Temporary)
+	if err != nil {
+		return nil, err
+	}
 	for _, basis := range values {
 		quotes := basisQuoteSpans(basis)
 		for _, loc := range basisPathToken.FindAllStringIndex(basis, -1) {
@@ -46,7 +50,7 @@ func basisPathWarnings(codex, fragment string, values []string, extraRoots ...st
 			if basisPathIsQuotedProse(basis, loc[0], refEnd, quotes) || hasRetiredBasisAnnotation(basis[refEnd:]) {
 				continue
 			}
-			warning, err := basisTokenWarning(codex, fragment, basis, loc[0], token, seen, extraRoots)
+			warning, err := basisTokenWarning(codex, fragment, basis, loc[0], token, seen, temporary, config.Permanent, extraRoots)
 			if err != nil {
 				lookupErrors = append(lookupErrors, err)
 			}
@@ -56,6 +60,32 @@ func basisPathWarnings(codex, fragment string, values []string, extraRoots ...st
 		}
 	}
 	return warnings, errors.Join(lookupErrors...)
+}
+
+const basisTemporaryWarning = ": источник правила лежит во временной папке"
+
+func temporaryBasisDirectories(codex string, configured []string) ([][]string, error) {
+	var dirs [][]string
+	for _, dir := range configured {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		if strings.HasPrefix(dir, "~/") {
+			dir = resolveRefTarget(codex, dir)
+		} else if !filepath.IsAbs(dir) {
+			dir = filepath.Join(codex, filepath.FromSlash(dir))
+		}
+		written := filepath.Clean(dir)
+		paths := []string{written}
+		resolved, err := filepath.EvalSymlinks(written)
+		if err == nil {
+			paths = append(paths, filepath.Clean(resolved))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("resolve temporary directory %q: %w", written, err)
+		}
+		dirs = append(dirs, paths)
+	}
+	return dirs, nil
 }
 
 type basisQuoteSpan struct{ start, end int }
@@ -174,7 +204,7 @@ func validRetiredBasisAnnotation(annotation string) bool {
 	return false
 }
 
-func basisTokenWarning(codex, fragment, basis string, start int, token string, seen map[string]struct{}, extraRoots []string) (string, error) {
+func basisTokenWarning(codex, fragment, basis string, start int, token string, seen map[string]struct{}, temporary [][]string, permanent string, extraRoots []string) (string, error) {
 	ref := strings.TrimRight(token, basisTokenTrimChars)
 	if isNonFileBasisReference(basis, start, ref) || ref == "" {
 		return "", nil
@@ -186,14 +216,56 @@ func basisTokenWarning(codex, fragment, basis string, start int, token string, s
 
 	cleanedRef := ref
 	ref, line, invalidLine := splitBasisLine(ref)
-	exists, err := basisReferenceExists(codex, ref, line, extraRoots...)
+	target, err := basisReferenceTarget(codex, ref, line, extraRoots...)
 	if err != nil {
 		return "", fmt.Errorf("%s: check basis reference %q: %w", fragment, token, err)
 	}
-	if invalidLine || !exists {
+	if invalidLine || target == "" {
 		return fragment + basisPathWarning + " " + strconv.Quote(cleanedRef), nil
 	}
-	return "", nil
+	inside, err := basisTargetIsInTemporary(target, temporary)
+	if err != nil {
+		return "", fmt.Errorf("%s: check basis reference %q: %w", fragment, token, err)
+	}
+	if !inside {
+		return "", nil
+	}
+	warning := fragment + basisTemporaryWarning + " " + strconv.Quote(cleanedRef)
+	if permanent != "" {
+		warning += "; перенеси источник в " + strconv.Quote(permanent)
+	}
+	return warning, nil
+}
+
+func basisTargetIsInTemporary(target string, temporary [][]string) (bool, error) {
+	info, err := os.Stat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("stat source %q: %w", target, err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	paths := []string{filepath.Clean(target)}
+	resolved, err := filepath.EvalSymlinks(target)
+	if err == nil {
+		paths = append(paths, filepath.Clean(resolved))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("resolve source %q: %w", target, err)
+	}
+	for _, dirPaths := range temporary {
+		for _, dir := range dirPaths {
+			for _, source := range paths {
+				rel, err := filepath.Rel(dir, source)
+				if err == nil && rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 func isNonFileBasisReference(basis string, start int, ref string) bool {
@@ -231,7 +303,8 @@ func parseBasisLine(value string) (int, bool) {
 	return line, true
 }
 
-func basisReferenceExists(codex, ref string, line int, extraRoots ...string) (bool, error) {
+// basisReferenceTarget returns the file the reference leads to, or "" when there is none.
+func basisReferenceTarget(codex, ref string, line int, extraRoots ...string) (string, error) {
 	var lookupErrors []error
 	targets := basisReferenceTargets(codex, ref, extraRoots...)
 	primaryFound := false
@@ -243,7 +316,7 @@ func basisReferenceExists(codex, ref string, line int, extraRoots ...string) (bo
 			if err != nil {
 				lookupErrors = append(lookupErrors, err)
 			} else if exists {
-				return true, nil
+				return target, nil
 			}
 			continue
 		}
@@ -252,7 +325,7 @@ func basisReferenceExists(codex, ref string, line int, extraRoots ...string) (bo
 		}
 	}
 	if primaryFound {
-		return false, errors.Join(lookupErrors...)
+		return "", errors.Join(lookupErrors...)
 	}
 	for _, target := range targets {
 		for _, archived := range basisArchivedTargets(target) {
@@ -270,11 +343,11 @@ func basisReferenceExists(codex, ref string, line int, extraRoots ...string) (bo
 			if err != nil {
 				lookupErrors = append(lookupErrors, err)
 			} else if exists {
-				return true, nil
+				return archived, nil
 			}
 		}
 	}
-	return false, errors.Join(lookupErrors...)
+	return "", errors.Join(lookupErrors...)
 }
 
 // basisArchivedTargets returns the places tk archive moves docs/tasks/<file> to:

@@ -235,7 +235,7 @@ func TestBasisPathSpecialCases(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t)
 			}
-			warnings, err := basisPathWarnings(codex, "fragment", []string{tc.basis}, filepath.Join(home, "project"))
+			warnings, err := basisPathWarnings(codex, "fragment", []string{tc.basis}, purposeConfig{}, filepath.Join(home, "project"))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -132,7 +132,7 @@ func TestEmptyFragmentWarning(t *testing.T) {
 }
 
 func TestEmptyFragmentWithoutHeaderIsNotWarned(t *testing.T) {
-	warnings, err := ruleFieldWarnings("/codex", "/codex/frag/item.md", []byte("\n"))
+	warnings, err := ruleFieldWarnings("/codex", "/codex/frag/item.md", []byte("\n"), purposeConfig{})
 	if err != nil {
 		t.Fatalf("ruleFieldWarnings() error = %v", err)
 	}

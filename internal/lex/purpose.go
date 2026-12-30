@@ -12,22 +12,26 @@ import (
 
 const purposeMarker = "  Зачем: "
 
-func readPurposeSetting(codex string, read func(string) ([]byte, error)) (bool, error) {
+type purposeConfig struct {
+	Print     bool     `json:"print"`
+	Temporary []string `json:"temporary"`
+	Permanent string   `json:"permanent"`
+}
+
+func readPurposeConfig(codex string, read func(string) ([]byte, error)) (purposeConfig, error) {
 	path := filepath.Join(codex, "purpose.json")
 	data, err := read(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return purposeConfig{}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", path, err)
+		return purposeConfig{}, fmt.Errorf("%s: %w", path, err)
 	}
-	var setting struct {
-		Print bool `json:"print"`
-	}
+	var setting purposeConfig
 	if err := json.Unmarshal(data, &setting); err != nil {
-		return false, fmt.Errorf("%s: %w", path, err)
+		return purposeConfig{}, fmt.Errorf("%s: %w", path, err)
 	}
-	return setting.Print, nil
+	return setting, nil
 }
 
 func purposeValue(raw []byte) string {
@@ -86,7 +90,10 @@ func insertPurposeLine(body []byte, purpose string) []byte {
 	return result
 }
 
-func diskPurposeSetting(codex string) (bool, error) { return readPurposeSetting(codex, readCodexFile) }
+func diskPurposeSetting(codex string) (bool, error) {
+	setting, err := readPurposeConfig(codex, readCodexFile)
+	return setting.Print, err
+}
 
 func stagedHasPurpose(commit *stagedPaths, codex string, m manifest) (bool, error) {
 	for _, id := range m.parts {
@@ -158,11 +165,11 @@ func readPurposeLayout(codex string, m manifest) (purposeLayout, error) {
 
 func readPurposeLayoutWithRead(codex string, m manifest, read func(string) ([]byte, error)) (purposeLayout, error) {
 	layout := purposeLayout{owners: map[int]string{}}
-	enabled, err := readPurposeSetting(codex, read)
+	setting, err := readPurposeConfig(codex, read)
 	if err != nil {
 		return layout, err
 	}
-	enabled = enabled && !m.purposeOff
+	enabled := setting.Print && !m.purposeOff
 	line := 0
 	plainLine := 0
 	for _, id := range m.parts {
