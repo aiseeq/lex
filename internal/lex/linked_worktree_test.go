@@ -1,6 +1,7 @@
 package lex
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -133,6 +134,16 @@ func TestCheckTreeWarnsWhenOnlyTheCodexMoved(t *testing.T) {
 			}
 			return filepath.Join(f.tree, "NEW.md")
 		},
+		"checkout with converted line ends": func(f *branchFixture) string {
+			mustWrite(f.t, filepath.Join(f.main, ".gitattributes"), []byte("GUIDE.md text eol=crlf\n"))
+			f.git(f.main, "add", ".gitattributes")
+			f.git(f.main, "commit", "-qm", "attributes")
+			mustRemove(f.t, f.treeOut)
+			f.git(f.tree, "reset", "-q", "--hard", f.mainHead())
+			f.replace(f.treeOut, "One apple.\r\n", "One apple.\r\n") // the checkout has converted the file
+			f.moveCodex()
+			return f.treeOut
+		},
 		"new link": func(f *branchFixture) string { f.addLink("GUIDE.md"); return filepath.Join(f.tree, "ALIAS.md") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -171,6 +182,11 @@ func TestCheckTreeFailsWhenTheBranchChangedTheFile(t *testing.T) {
 			f.git(f.tree, "update-index", "--skip-worktree", "GUIDE.md")
 			edit(f)
 		},
+		"made executable": func(f *branchFixture) {
+			if err := os.Chmod(f.treeOut, 0o755); err != nil {
+				f.t.Fatal(err)
+			}
+		},
 		"replaced by a symlink": func(f *branchFixture) {
 			mustRemove(f.t, f.treeOut)
 			if err := os.Symlink(f.out+".missing", f.treeOut); err != nil {
@@ -185,8 +201,8 @@ func TestCheckTreeFailsWhenTheBranchChangedTheFile(t *testing.T) {
 					f.moveCodex()
 				}
 				act(f)
-				if !moved && strings.HasSuffix(name, "disk put back") {
-					return // the file on disk equals the build
+				if !moved && (strings.HasSuffix(name, "disk put back") || name == "made executable") {
+					return // the text on disk equals the build
 				}
 				f.wantProblem(f.treeOut)
 			})
@@ -243,6 +259,44 @@ func TestCheckTreeFailsWhereTheBranchCannotBeTold(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), f.treeOut) {
 			t.Fatalf("the branch changed a fragment without the build: %v", err)
 		}
+	})
+	t.Run("codex in the main checkout", func(t *testing.T) {
+		f := newBranchFixture(t, true)
+		f.moveCodex()
+		if _, err := f.check(); err == nil || !strings.Contains(err.Error(), f.treeOut) {
+			t.Fatalf("the repository holds the fragments, but the stale build passed: %v", err)
+		}
+	})
+	t.Run("codex in a third worktree", func(t *testing.T) {
+		f := newBranchFixture(t, true)
+		third := filepath.Join(filepath.Dir(f.main), "third")
+		f.git(f.main, "worktree", "add", "-q", "-b", "third", third)
+		f.moveCodex()
+		if err := os.CopyFS(filepath.Join(third, "moved"), os.DirFS(f.codex)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := CheckWithWarnings(filepath.Join(third, "moved"), CheckOptions{OutputsUnder: f.main, Tree: f.tree})
+		if err == nil || !strings.Contains(err.Error(), f.treeOut) {
+			t.Fatalf("the repository holds the fragments, but the stale build passed: %v", err)
+		}
+	})
+	t.Run("directory replaced by a symlink", func(t *testing.T) {
+		f := newBranchFixture(t, false)
+		out := filepath.Join(f.main, "dir", "RULES.md")
+		if err := importData(f.codex, out, "RULES.md", []byte("# Rules\n\nText.\n")); err != nil {
+			t.Fatal(err)
+		}
+		if err := Build(f.codex, false); err != nil {
+			t.Fatal(err)
+		}
+		f.git(f.main, "add", ".")
+		f.git(f.main, "commit", "-qm", "rules")
+		f.git(f.tree, "reset", "-q", "--hard", f.mainHead())
+		dir := filepath.Join(f.tree, "dir")
+		if err := errors.Join(os.Rename(dir, dir+"2"), os.Symlink("dir2", dir)); err != nil {
+			t.Fatal(err)
+		}
+		f.wantProblem(dir + ": refusing to read through symlink")
 	})
 	t.Run("copy outside Git", func(t *testing.T) {
 		f := newBranchFixture(t, false)

@@ -16,15 +16,14 @@ var errNotLinkedWorktree = errors.New("not in a linked worktree")
 
 // linkedWorktree is a linked worktree and the main checkout of its repository.
 type linkedWorktree struct {
-	root, gitDir, mainRoot string
+	root, gitDir, commonDir, mainRoot string
 }
 
 // linkedWorktreeAt finds the linked worktree that holds dir, or returns errNotLinkedWorktree.
 func linkedWorktreeAt(dir string) (tree linkedWorktree, err error) {
 	out, err := gitLine(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 128 && strings.Contains(strings.ToLower(string(exit.Stderr)), "not a git repository") {
+		if gitFoundNoRepository(err) {
 			return linkedWorktree{}, errNotLinkedWorktree
 		}
 		return linkedWorktree{}, fmt.Errorf("find the worktree of %s: %w", dir, err)
@@ -33,8 +32,8 @@ func linkedWorktreeAt(dir string) (tree linkedWorktree, err error) {
 	if len(lines) != 3 {
 		return linkedWorktree{}, fmt.Errorf("find the worktree of %s: unexpected git answer %q", dir, out)
 	}
-	tree.root, tree.gitDir = filepath.Clean(lines[0]), lines[1]
-	tree.mainRoot, err = gitroot.MainWorktreePath(tree.root, tree.gitDir, filepath.Clean(lines[2]), func(args ...string) (string, error) {
+	tree.root, tree.gitDir, tree.commonDir = filepath.Clean(lines[0]), lines[1], filepath.Clean(lines[2])
+	tree.mainRoot, err = gitroot.MainWorktreePath(tree.root, tree.gitDir, tree.commonDir, func(args ...string) (string, error) {
 		return gitLine(tree.root, args...)
 	})
 	if err != nil {
@@ -44,6 +43,23 @@ func linkedWorktreeAt(dir string) (tree linkedWorktree, err error) {
 		return linkedWorktree{}, errNotLinkedWorktree
 	}
 	return tree, nil
+}
+
+// holds reports whether dir is in any worktree of the same repository.
+func (t linkedWorktree) holds(dir string) (bool, error) {
+	out, err := gitLine(resolvePath(dir), "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if gitFoundNoRepository(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("find the repository of %s: %w", dir, err)
+	}
+	return filepath.Clean(out) == t.commonDir, nil
+}
+
+func gitFoundNoRepository(err error) bool {
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && exit.ExitCode() == 128 && strings.Contains(strings.ToLower(string(exit.Stderr)), "not a git repository")
 }
 
 // branchPoint returns the later of the merge bases with the main checkout and with the upstream of its branch.
@@ -87,14 +103,14 @@ func (t linkedWorktree) branchPoint() (string, error) {
 // branchFiles tells which files of a checked tree its branch has changed. With err set to errNotLinkedWorktree there is no
 // branch to compare with, and every file counts as changed.
 type branchFiles struct {
-	tree        string
+	codex, tree string
 	loaded      bool
 	root, point string
 	err         error
 }
 
-// newBranchFiles compares nothing when there is no tree, or the codex is in it: the branch then changes the fragments
-// itself.
+// newBranchFiles compares nothing when there is no tree, or the codex is in it or in another worktree of its repository:
+// the branch then changes the fragments itself.
 func newBranchFiles(codex, tree string) (*branchFiles, error) {
 	if tree == "" {
 		return &branchFiles{loaded: true, err: errNotLinkedWorktree}, nil
@@ -110,7 +126,7 @@ func newBranchFiles(codex, tree string) (*branchFiles, error) {
 	if inTree {
 		return &branchFiles{loaded: true, err: errNotLinkedWorktree}, nil
 	}
-	return &branchFiles{tree: tree}, nil
+	return &branchFiles{codex: abs, tree: tree}, nil
 }
 
 func (b *branchFiles) load() {
@@ -118,6 +134,15 @@ func (b *branchFiles) load() {
 	linked, err := linkedWorktreeAt(b.tree)
 	if err != nil {
 		b.err = err
+		return
+	}
+	sameRepository, err := linked.holds(b.codex)
+	if err != nil {
+		b.err = err
+		return
+	}
+	if sameRepository {
+		b.err = errNotLinkedWorktree
 		return
 	}
 	b.root = linked.root
@@ -153,7 +178,7 @@ func (b *branchFiles) unchanged(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	same, err := b.diskMatches(path, strings.Fields(entry))
+	same, err := b.diskMatches(path, rel, strings.Fields(entry))
 	if err != nil {
 		return false, fmt.Errorf("compare with the branch point: %w", err)
 	}
@@ -161,8 +186,8 @@ func (b *branchFiles) unchanged(path string) (bool, error) {
 }
 
 // diskMatches compares path on disk with its ls-tree entry (mode, type, object, name), empty when the commit has no such
-// path.
-func (b *branchFiles) diskMatches(path string, entry []string) (bool, error) {
+// path. A file read through a symlink to a directory does not match: git keeps the directory.
+func (b *branchFiles) diskMatches(path, rel string, entry []string) (bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return len(entry) == 0, nil
@@ -173,21 +198,32 @@ func (b *branchFiles) diskMatches(path string, entry []string) (bool, error) {
 	if len(entry) < 3 || entry[1] != "blob" {
 		return false, nil
 	}
-	const symlinkMode = "120000"
-	link := info.Mode()&os.ModeSymlink != 0
-	if link != (entry[0] == symlinkMode) || !link && !info.Mode().IsRegular() {
+	if resolvePath(filepath.Dir(path)) != filepath.Join(resolvePath(b.root), filepath.Dir(rel)) {
 		return false, nil
 	}
-	then, err := gitOutput(b.root, "cat-file", "blob", entry[2])
-	if err != nil {
-		return false, err
+	mode := "100644"
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		mode = "120000"
+	case !info.Mode().IsRegular():
+		return false, nil
+	case info.Mode()&0o100 != 0:
+		mode = "100755"
 	}
-	if link {
+	if mode != entry[0] {
+		return false, nil
+	}
+	if mode == "120000" {
+		then, err := gitOutput(b.root, "cat-file", "blob", entry[2])
+		if err != nil {
+			return false, err
+		}
 		now, err := os.Readlink(path)
 		return now == then, err
 	}
-	now, err := os.ReadFile(path)
-	return string(now) == then, err
+	// Git converts line ends and runs its filters here as it does for a commit.
+	now, err := gitLine(b.root, "hash-object", "--", filepath.ToSlash(rel))
+	return now == entry[2], err
 }
 
 // sort appends the mismatch of path to warnings when the branch has not changed that file, else to problems.
