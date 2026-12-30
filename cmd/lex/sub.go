@@ -122,6 +122,8 @@ func subCommand(args []string) error {
 		return nil
 	}
 	printCodexChangeHint(opts.codex, result.Changed)
+	projectOutputs := append([]string{file}, result.Shared...)
+	printProjectRepositoryChanges(projectOutputs)
 	return nil
 }
 

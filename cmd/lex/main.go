@@ -100,7 +100,7 @@ lex status --codex <кодекс> показывает файл, который 
 Когда lex build --force <файл> затирает, а lex absorb <файл> переносит во фрагменты правку, которой во фрагментах нет, они печатают строку warning со временем правки и состоянием файла и фрагментов в git. Если правку делал не ты, другая сессия могла ещё работать с файлом — дождись её завершения, прежде чем коммитить. Если lex build или lex check называет файл с незавершённой правкой, не трогай файл и не ставь --force.
 
 ## Коммит
-Собранные файлы в репозитории проекта lex build называет строкой project repository …: их коммитит тот, кто ведёт этот репозиторий, — поставь ему задачу; у репозитория нет ведущего — закоммить их в нём сам.
+Собранные файлы в репозитории проекта lex build, lex sub и lex absorb называют строкой project repository …: not committed: …. После строк о репозиториях один раз печатается порядок: %s.
 
 lex absorb и lex build печатают изменённые файлы; если кодекс лежит внутри ~/.claude и найден ~/.claude-config.git, они также печатают git add для этого репозитория. Закоммить эти изменения в репозитории конфигурации Claude. Кодекс, лежащий в репозитории проекта, коммить в этом репозитории вместе с изменёнными собранными файлами.
 `
@@ -142,7 +142,7 @@ func run(args []string) error {
 		return nil
 	}
 	if len(args) == 1 && args[0] == "guide" {
-		fmt.Print(guideText)
+		fmt.Print(strings.ReplaceAll(guideText, "%s", projectCommitOrder))
 		return nil
 	}
 	if len(args) == 1 && args[0] == "--version" {
@@ -361,6 +361,8 @@ func buildCommand(o cliOptions) error {
 	return err
 }
 
+const projectCommitOrder = "других незакоммиченных правок в дереве нет — закоммить файл сразу сам; есть, а ведущего у репозитория нет — закоммить только свой файл; есть и правки, и ведущий — оставь файл ему"
+
 func printProjectRepositoryChanges(outputs []string) {
 	if len(outputs) == 0 {
 		return
@@ -373,7 +375,16 @@ func printProjectRepositoryChanges(outputs []string) {
 	byRepo := make(map[string][]string)
 	rootByDir := make(map[string]string)
 	for _, output := range outputs {
-		dir := filepath.Dir(output)
+		// Git names the repository by its real absolute path; sub and absorb pass the file as the user typed it.
+		dir, err := filepath.Abs(filepath.Dir(output))
+		if err == nil {
+			dir, err = filepath.EvalSymlinks(dir)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: cannot resolve the folder of output %s: %v\n", output, err)
+			continue
+		}
+		output = filepath.Join(dir, filepath.Base(output))
 		root, found := rootByDir[dir]
 		if !found {
 			cmd := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel")
@@ -397,54 +408,62 @@ func printProjectRepositoryChanges(outputs []string) {
 		byRepo[root] = append(byRepo[root], output)
 	}
 	roots := slices.Sorted(maps.Keys(byRepo))
+	printed := false
 	for _, root := range roots {
-		outputs := byRepo[root]
-		relatives := make([]string, 0, len(outputs))
-		seen := make(map[string]bool)
-		for _, output := range outputs {
-			rel, err := filepath.Rel(root, output)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "warning: cannot make output path relative to %s: %v\n", root, err)
-				continue
-			}
-			if !seen[rel] {
-				seen[rel] = true
-				relatives = append(relatives, rel)
-			}
-		}
-		slices.Sort(relatives)
-		if len(relatives) == 0 {
-			continue
-		}
-		words := make([]string, len(relatives))
-		for i, path := range relatives {
-			words[i] = shellWord(path)
-		}
-		args := append([]string{"--literal-pathspecs", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--"}, relatives...)
-		cmd := exec.Command("git", args...)
-		cmd.Env = env
-		data, err := cmd.Output()
+		printed = printProjectRepositoryRootChanges(root, byRepo[root], env) || printed
+	}
+	if printed {
+		fmt.Println(projectCommitOrder)
+	}
+}
+
+func printProjectRepositoryRootChanges(root string, outputs, env []string) bool {
+	relatives := make([]string, 0, len(outputs))
+	seen := make(map[string]bool)
+	for _, output := range outputs {
+		rel, err := filepath.Rel(root, output)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: cannot read git status in %s: %v\n", root, err)
+			fmt.Fprintf(os.Stderr, "warning: cannot make output path relative to %s: %v\n", root, err)
 			continue
 		}
-		changed := make(map[string]bool)
-		for record := range bytes.SplitSeq(data, []byte{0}) {
-			if len(record) < 4 {
-				continue
-			}
-			changed[string(record[3:])] = true
-		}
-		var wordsChanged []string
-		for i, path := range relatives {
-			if changed[path] {
-				wordsChanged = append(wordsChanged, words[i])
-			}
-		}
-		if len(wordsChanged) > 0 {
-			fmt.Printf("project repository %s: not committed: %s\n", root, strings.Join(wordsChanged, " "))
+		if !seen[rel] {
+			seen[rel] = true
+			relatives = append(relatives, rel)
 		}
 	}
+	slices.Sort(relatives)
+	if len(relatives) == 0 {
+		return false
+	}
+	words := make([]string, len(relatives))
+	for i, path := range relatives {
+		words[i] = shellWord(path)
+	}
+	args := append([]string{"--literal-pathspecs", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--"}, relatives...)
+	cmd := exec.Command("git", args...)
+	cmd.Env = env
+	data, err := cmd.Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: cannot read git status in %s: %v\n", root, err)
+		return false
+	}
+	changed := make(map[string]bool)
+	for record := range bytes.SplitSeq(data, []byte{0}) {
+		if len(record) >= 4 {
+			changed[string(record[3:])] = true
+		}
+	}
+	var wordsChanged []string
+	for i, path := range relatives {
+		if changed[path] {
+			wordsChanged = append(wordsChanged, words[i])
+		}
+	}
+	if len(wordsChanged) == 0 {
+		return false
+	}
+	fmt.Printf("project repository %s: not committed: %s\n", root, strings.Join(wordsChanged, " "))
+	return true
 }
 
 func absorbCommand(o cliOptions) error {
@@ -454,6 +473,7 @@ func absorbCommand(o cliOptions) error {
 	paths, err := lex.AbsorbWithPaths(o.codex, o.source, lex.AbsorbOptions{Shared: o.shared, Force: o.force, DraftDir: o.codex})
 	if len(paths) > 0 {
 		printCodexChangeHint(o.codex, paths)
+		printProjectRepositoryChanges([]string{o.source})
 	}
 	return err
 }
