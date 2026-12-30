@@ -1542,7 +1542,14 @@ func Absorb(codex, file string, options AbsorbOptions) error {
 	if err != nil {
 		return err
 	}
-	return absorbWithCanonicalCodex(codex, file, options)
+	worktree, err := findWorktreeCopy(codex, file)
+	if errors.Is(err, errNotWorktreeCopy) {
+		return absorbWithCanonicalCodex(codex, file, options)
+	}
+	if err != nil {
+		return err
+	}
+	return worktree.absorb(options)
 }
 
 func AbsorbWithPaths(codex, file string, options AbsorbOptions) ([]string, error) {
@@ -3925,6 +3932,9 @@ func (e *absorbDraftError) Error() string {
 	if e.draftDirMissing {
 		return message + "; draft directory must be provided"
 	}
+	if e.path == "" {
+		return message
+	}
 	return message + "; draft saved to " + e.path
 }
 
@@ -4131,10 +4141,7 @@ func checkDiskUnder(codex, under, tree string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	branch, err := newBranchFiles(codex, tree)
-	if err != nil {
-		return nil, err
-	}
+	branch := newBranchFiles(codex, tree)
 	for _, entry := range selected {
 		for _, link := range entry.links {
 			if problem := diskLinkProblem(link, tree != ""); problem != "" {
@@ -4284,7 +4291,7 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, branch *branchFi
 			if tree != "" {
 				problem = labelTreeOutputProblem(problem, entry.m.out, out)
 				if fileEdited {
-					problem = treeOutputAdvice(problem, entry.m.out, out, codexInMain)
+					problem = treeOutputAdvice(problem, codex, entry.m.out, out, codexInMain)
 				}
 			}
 			warnings, problems = branch.sort(out, problem, warnings, problems)
@@ -5213,13 +5220,20 @@ func (s *stagedPaths) stagedOutputAdvice(problem, codex, out string) string {
 		return problem
 	}
 	abs, err := filepath.Abs(codex)
-	return treeOutputAdvice(problem, out, tree, err == nil && s.inMainCheckout(resolvePath(abs)))
+	return treeOutputAdvice(problem, codex, out, tree, err == nil && s.inMainCheckout(resolvePath(abs)))
 }
 
 // treeOutputAdvice adds to advice that keeps an edit of tree, the copy of the manifest output out in another tree,
 // that lex absorb reads and lex build rewrites out; codexInMain says the codex lies in the main checkout.
-func treeOutputAdvice(problem, out, tree string, codexInMain bool) string {
+func treeOutputAdvice(problem, codex, out, tree string, codexInMain bool) string {
 	mainOut, treeOut := strconv.Quote(out), strconv.Quote(tree)
+	if linked, err := linkedWorktreeAt(filepath.Dir(tree)); err == nil && !strings.Contains(problem, "lex absorb --force") {
+		if inRepository, err := linked.holds(codex); err == nil && !inRepository {
+			args := "--codex " + ShellQuoteArg(codex) + " "
+			problem = strings.ReplaceAll(problem, args+ShellQuoteArg(out)+"`", args+ShellQuoteArg(tree)+"`")
+			return problem + "; `lex build` rewrites " + mainOut + ", not " + treeOut
+		}
+	}
 	problem += "; lex builds " + mainOut + " and the edit is in " + treeOut + ": carry the edit into " + mainOut + " before running `lex absorb`"
 	if codexInMain {
 		problem += ", which changes the fragments in the main checkout"

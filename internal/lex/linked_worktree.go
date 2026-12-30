@@ -45,9 +45,19 @@ func linkedWorktreeAt(dir string) (tree linkedWorktree, err error) {
 	return tree, nil
 }
 
-// holds reports whether dir is in any worktree of the same repository.
+// holds reports whether dir is under this worktree or the main checkout, or in any worktree of the same repository.
 func (t linkedWorktree) holds(dir string) (bool, error) {
-	out, err := gitLine(resolvePath(dir), "rev-parse", "--path-format=absolute", "--git-common-dir")
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false, fmt.Errorf("%s: resolve path: %w", dir, err)
+	}
+	abs = resolvePath(abs)
+	for _, root := range []string{t.root, t.mainRoot} {
+		if inside, err := pathUnder(abs, resolvePath(root)); err != nil || inside {
+			return inside, err
+		}
+	}
+	out, err := gitLine(abs, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if gitFoundNoRepository(err) {
 		return false, nil
 	}
@@ -109,24 +119,13 @@ type branchFiles struct {
 	err         error
 }
 
-// newBranchFiles compares nothing when there is no tree, or the codex is in it or in another worktree of its repository:
-// the branch then changes the fragments itself.
-func newBranchFiles(codex, tree string) (*branchFiles, error) {
+// newBranchFiles compares nothing when there is no tree, or the codex is in a worktree of its repository: the branch then
+// changes the fragments itself.
+func newBranchFiles(codex, tree string) *branchFiles {
 	if tree == "" {
-		return &branchFiles{loaded: true, err: errNotLinkedWorktree}, nil
+		return &branchFiles{loaded: true, err: errNotLinkedWorktree}
 	}
-	abs, err := filepath.Abs(codex)
-	if err != nil {
-		return nil, fmt.Errorf("%s: resolve codex path: %w", codex, err)
-	}
-	inTree, err := pathUnder(resolvePath(abs), tree)
-	if err != nil {
-		return nil, err
-	}
-	if inTree {
-		return &branchFiles{loaded: true, err: errNotLinkedWorktree}, nil
-	}
-	return &branchFiles{codex: abs, tree: tree}, nil
+	return &branchFiles{codex: codex, tree: tree}
 }
 
 func (b *branchFiles) load() {

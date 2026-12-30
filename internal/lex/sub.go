@@ -67,6 +67,18 @@ func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
 	if err != nil {
 		return SubResult{}, err
 	}
+	worktree, err := findWorktreeCopy(codex, file)
+	if errors.Is(err, errNotWorktreeCopy) {
+		return subOutput(codex, file, edits)
+	}
+	if err != nil {
+		return SubResult{}, err
+	}
+	return worktree.sub(edits)
+}
+
+// subOutput edits file, a manifest output.
+func subOutput(codex, file string, edits []edit.Edit) (SubResult, error) {
 	catalog, err := listManifestCatalog(codex)
 	if err != nil {
 		return SubResult{}, err
