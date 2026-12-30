@@ -58,11 +58,78 @@ type subRawEdit struct {
 	text       []byte
 }
 
-// Sub replaces text in a built file by editing the fragments the file is built from and rebuilding it.
+func subCopyDesired(tree []byte, edits []edit.Edit, built []byte, file string) ([]byte, error) {
+	changed := append([]byte(nil), tree...)
+	for _, change := range edits {
+		oldText, newText := change.TextsFor(string(changed))
+		old, replacement := []byte(oldText), []byte(newText)
+		if len(old) == 0 {
+			return nil, fmt.Errorf("%s: empty OLD text", change.Origin)
+		}
+		count := bytes.Count(changed, old)
+		if count != change.Want {
+			var starts []int
+			for at := 0; ; {
+				i := bytes.Index(changed[at:], old)
+				if i < 0 {
+					break
+				}
+				starts = append(starts, at+i)
+				at += i + len(old)
+			}
+			return nil, &SubCountError{Origin: change.Origin, File: file, Want: change.Want, Found: count, Lines: subLines(changed, starts)}
+		}
+		changed = bytes.ReplaceAll(changed, old, replacement)
+	}
+	return mergeRecordedRegions(tree, changed, built, copyRecord{})
+}
+
+// Sub replaces text in a built file by editing the fragments the file is built from.
 // Each match is traced to its fragment by the way the build glued the file; the file after the rebuild must equal
 // the file with the replacement applied directly, else nothing is written. The files an edit names are not read: every
 // edit goes to file.
 func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
+	codex, err := canonicalCodex(codex, false)
+	if err != nil {
+		return SubResult{}, err
+	}
+	target, err := filepath.Abs(file)
+	if err != nil {
+		return SubResult{}, fmt.Errorf("resolve output path: %w", err)
+	}
+	catalog, err := listManifestCatalog(codex)
+	if err != nil {
+		return SubResult{}, err
+	}
+	state, err := resolveWorktreeCopy(codex, target, catalog)
+	if err != nil {
+		return SubResult{}, err
+	}
+	if state == nil {
+		return subInternal(codex, file, edits, nil, nil)
+	}
+	pending, err := state.pending()
+	if err != nil {
+		return SubResult{}, err
+	}
+	if !bytes.Equal(pending, state.built) {
+		return SubResult{}, subRefuse("%s: carry the pending edit with lex absorb before lex sub", target)
+	}
+	want, err := subCopyDesired(state.copyText, edits, state.built, file)
+	if err != nil {
+		return SubResult{}, err
+	}
+	result, err := subInternal(codex, file, edits, state, want)
+	if err != nil {
+		return result, err
+	}
+	state.reportWritten()
+	return result, nil
+}
+
+// subInternal applies edits to the output file; with state, file is the worktree copy of that output, and the build with
+// the edits must equal want.
+func subInternal(codex, file string, edits []edit.Edit, state *worktreeOutput, want []byte) (SubResult, error) {
 	codex, err := canonicalCodex(codex, false)
 	if err != nil {
 		return SubResult{}, err
@@ -84,10 +151,14 @@ func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
 	if err != nil {
 		return SubResult{}, fmt.Errorf("%s: %w", file, err)
 	}
+	output := target
+	if state != nil {
+		actual, output = bytes.Clone(state.built), state.main
+	}
 	if err := rejectForeignOutput(codex, target, actual); err != nil {
 		return SubResult{}, err
 	}
-	selected, m, err := catalog.findOutputManifest(target)
+	selected, m, err := catalog.findOutputManifest(output)
 	if err != nil {
 		return SubResult{}, err
 	}
@@ -137,7 +208,10 @@ func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
 	if err := subCheckStructure(file, orig, raws); err != nil {
 		return SubResult{}, err
 	}
-	return subWrite(codex, target, selected, cur, orig, raws, catalog)
+	if state != nil && !bytes.Equal(cur, want) {
+		return SubResult{}, subRefuse("%s: sub result conflicts with the worktree copy; no safe merge is available", file)
+	}
+	return subWrite(codex, target, selected, cur, orig, raws, catalog, state)
 }
 
 // subFragmentText is what an edited fragment holds: its body and its purpose.
@@ -660,14 +734,16 @@ func subApplyRawEdits(raws map[string][]byte, edits []subRawEdit) error {
 }
 
 type subWriteItem struct {
-	path    string
-	data    []byte
-	allowed bool
-	old     []byte
-	existed bool
+	path     string
+	data     []byte
+	allowed  bool
+	external bool
+	remove   bool
+	old      []byte
+	existed  bool
 }
 
-func subWrite(codex, target, selected string, want []byte, orig, raws map[string][]byte, catalog *manifestCatalog) (SubResult, error) {
+func subWrite(codex, target, selected string, want []byte, orig, raws map[string][]byte, catalog *manifestCatalog, state *worktreeOutput) (SubResult, error) {
 	var fragPaths []string
 	for path, data := range raws {
 		if !bytes.Equal(orig[path], data) {
@@ -675,7 +751,7 @@ func subWrite(codex, target, selected string, want []byte, orig, raws map[string
 		}
 	}
 	sort.Strings(fragPaths)
-	if len(fragPaths) == 0 {
+	if len(fragPaths) == 0 && state == nil {
 		return SubResult{}, nil
 	}
 	changed := map[string]string{} // fragment id → path
@@ -713,7 +789,18 @@ func subWrite(codex, target, selected string, want []byte, orig, raws map[string
 	result.Changed = append(result.Changed, fragPaths...)
 	sort.Strings(result.Changed)
 	sort.Strings(result.Shared)
-	if err := subCommit(codex, append(items, outputs...), target, want); err != nil {
+	items = append(items, outputs...)
+	if state != nil {
+		copyItems, err := state.writes(want)
+		if err != nil {
+			return SubResult{}, err
+		}
+		items = append(items, copyItems...)
+		if err := state.recheck(); err != nil {
+			return SubResult{}, err
+		}
+	}
+	if err := subCommit(codex, items, target, want); err != nil {
 		return SubResult{}, err
 	}
 	return result, nil
@@ -810,6 +897,9 @@ func (p subRebuildPlan) currentOutput(mp string, m manifest, oldBuilt []byte) ([
 // written file.
 func subCommit(codex string, items []subWriteItem, target string, want []byte) error {
 	for _, item := range items {
+		if item.external || item.remove {
+			continue
+		}
 		var allowed []string
 		if item.allowed {
 			allowed = []string{item.path}
@@ -825,11 +915,15 @@ func subCommit(codex string, items []subWriteItem, target string, want []byte) e
 			item := written[i]
 			var err error
 			if item.existed {
-				var allowed []string
-				if item.allowed {
-					allowed = []string{item.path}
+				if item.external {
+					err = writeAtomicFile(item.path, item.old, fileMode)
+				} else {
+					var allowed []string
+					if item.allowed {
+						allowed = []string{item.path}
+					}
+					err = writeCodexFile(codex, item.path, item.old, allowed...)
 				}
-				err = writeCodexFile(codex, item.path, item.old, allowed...)
 			} else {
 				err = os.Remove(item.path)
 			}
@@ -843,17 +937,27 @@ func subCommit(codex string, items []subWriteItem, target string, want []byte) e
 		if err := os.MkdirAll(filepath.Dir(item.path), directoryMode); err != nil {
 			return rollback(fmt.Errorf("%s: create directory: %w", filepath.Dir(item.path), err))
 		}
-		var allowed []string
-		if item.allowed {
-			allowed = []string{item.path}
+		var writeErr error
+		if item.remove {
+			writeErr = os.Remove(item.path)
+		} else if item.external {
+			writeErr = writeAtomicFile(item.path, item.data, fileMode)
+		} else {
+			var allowed []string
+			if item.allowed {
+				allowed = []string{item.path}
+			}
+			writeErr = writeCodexFile(codex, item.path, item.data, allowed...)
 		}
-		if err := writeCodexFile(codex, item.path, item.data, allowed...); err != nil {
-			return rollback(fmt.Errorf("%s: %w", item.path, err))
+		if writeErr != nil {
+			return rollback(fmt.Errorf("%s: %w", item.path, writeErr))
 		}
 		written = append(written, item)
 	}
-	if after, err := os.ReadFile(target); err != nil || !bytes.Equal(after, want) {
-		return rollback(subRefuse("%s: after the rebuild the file differs from the edited file; every write was undone", target))
+	if target != "" {
+		if after, err := os.ReadFile(target); err != nil || !bytes.Equal(after, want) {
+			return rollback(subRefuse("%s: after the rebuild the file differs from the edited file; every write was undone", target))
+		}
 	}
 	return nil
 }

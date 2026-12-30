@@ -1,6 +1,7 @@
 package lex
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,7 +9,49 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/akit/v2/edit"
 )
+
+func TestSubWorktreeCopyUpdatesFragmentsAndCopy(t *testing.T) {
+	_, worktree, codex, output, _ := stagedWorktreeRepo(t)
+	copyPath := filepath.Join(worktree, filepath.Base(output))
+	result, err := Sub(codex, copyPath, []edit.Edit{{Old: "Original instruction.", New: "Updated instruction.", Want: 1, Origin: "test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Changed) == 0 {
+		t.Fatal("Sub reported no fragment or manifest changes")
+	}
+	for _, path := range []string{copyPath, output} {
+		data, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(data), "Updated instruction.") {
+			t.Fatalf("output %s = %q, err %v", path, data, err)
+		}
+	}
+}
+
+func TestAbsorbWorktreeCopyUpdatesFragmentsAndOutputs(t *testing.T) {
+	_, worktree, codex, output, _ := stagedWorktreeRepo(t)
+	copyPath := filepath.Join(worktree, filepath.Base(output))
+	data, err := os.ReadFile(copyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), "Original instruction.", "Edited instruction.", 1))
+	if err := os.WriteFile(copyPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Absorb(codex, copyPath, AbsorbOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{copyPath, output} {
+		actual, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(actual, data) {
+			t.Fatalf("output %s = %q, err %v; want %q", path, actual, err, data)
+		}
+	}
+}
 
 func stagedWorktreeRepo(t *testing.T) (main, worktree, codex, output string, git func(string, ...string) error) {
 	t.Helper()
@@ -66,8 +109,8 @@ func TestStagedWorktreeChecksOutputOfCurrentTree(t *testing.T) {
 	if !strings.Contains(err.Error(), "lex absorb") || !strings.Contains(err.Error(), strconv.Quote(output)) || strings.Contains(err.Error(), "lex absorb --force --codex "+strconv.Quote(codex)+" "+strconv.Quote(wTO)) {
 		t.Fatalf("absorb hint must name manifest output %s, got %v", output, err)
 	}
-	if !strings.Contains(err.Error(), "carry the edit into "+strconv.Quote(output)) || strings.Contains(err.Error(), "fragments in the main checkout") {
-		t.Fatalf("advice for a codex outside the project must ask to carry the edit and must not say absorb changes the main checkout's fragments, got %v", err)
+	if !strings.Contains(err.Error(), "lex absorb --codex "+strconv.Quote(codex)+" "+strconv.Quote(wTO)) || strings.Contains(err.Error(), "fragments in the main checkout") {
+		t.Fatalf("advice for a worktree copy must name the copy and must not say absorb changes the main checkout's fragments, got %v", err)
 	}
 }
 

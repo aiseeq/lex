@@ -3,6 +3,7 @@ package lex
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -85,8 +86,8 @@ func TestCheckTreeAdviceNamesManifestOutput(t *testing.T) {
 				t.Errorf("advice names main checkout fragments = %t, want %t: %v", strings.Contains(advice, note), tc.codexInMain, err)
 			}
 			for command := range strings.SplitSeq(advice, "`") {
-				if strings.HasPrefix(command, "lex ") && strings.Contains(command, treeOutput) {
-					t.Errorf("lex command contains worktree path %q: %s", treeOutput, command)
+				if !tc.codexInMain && strings.HasPrefix(command, "lex absorb --codex "+strconv.Quote(codex)+" ") && !strings.Contains(command, treeOutput) {
+					t.Errorf("lex absorb command does not name worktree path %q: %s", treeOutput, command)
 				}
 			}
 		})

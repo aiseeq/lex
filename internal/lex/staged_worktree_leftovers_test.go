@@ -158,7 +158,7 @@ func TestStagedWorktreeRefsOnlyNamesTreePaths(t *testing.T) {
 }
 
 func TestStagedWorktreeAdviceByBranch(t *testing.T) {
-	const carry, rewrites, mainFragments = "carry the edit into ", "`lex build` rewrites ", "fragments in the main checkout"
+	const command, rewrites, mainFragments = "carry the edit into ", "`lex build` rewrites ", "fragments in the main checkout"
 	cases := []struct {
 		name        string
 		codexInTree bool
@@ -167,13 +167,13 @@ func TestStagedWorktreeAdviceByBranch(t *testing.T) {
 		editFrag    bool
 		want, avoid []string
 	}{
-		{name: "file only", editFile: manualInstruction, want: []string{carry, rewrites, mainFragments}},
-		{name: "file only, codex in the worktree", codexInTree: true, editFile: manualInstruction, want: []string{carry, rewrites}, avoid: []string{mainFragments}},
-		{name: "file only, codex in a worktree inside the main checkout", codexInTree: true, nestedTree: true, editFile: manualInstruction, want: []string{carry, rewrites}, avoid: []string{mainFragments}},
-		{name: "fragments only", editFrag: true, want: []string{"edit the fragment and run `lex build"}, avoid: []string{carry, rewrites, mainFragments}},
+		{name: "file only", editFile: manualInstruction, want: []string{command, rewrites}},
+		{name: "file only, codex in the worktree", codexInTree: true, editFile: manualInstruction, want: []string{command, rewrites, mainFragments}},
+		{name: "file only, codex in a worktree inside the main checkout", codexInTree: true, nestedTree: true, editFile: manualInstruction, want: []string{command, rewrites, mainFragments}},
+		{name: "fragments only", editFrag: true, want: []string{"edit the fragment and run `lex build"}, avoid: []string{command, rewrites, mainFragments}},
 		{name: "foreign header", editFile: func(old string) string {
 			return "<!-- lex: собран из /elsewhere/codex/manifest/CLAUDE.md.yaml. Правь фрагменты в /elsewhere/codex/frag -->\n" + old
-		}, want: []string{"lex absorb refuse it"}, avoid: []string{carry, rewrites, mainFragments}},
+		}, want: []string{"lex absorb refuse it"}, avoid: []string{command, rewrites, mainFragments}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

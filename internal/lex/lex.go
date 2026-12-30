@@ -1526,9 +1526,10 @@ func setManifestHeader(codex, key string, enabled bool) error {
 }
 
 type AbsorbOptions struct {
-	Shared   bool
-	Force    bool
-	DraftDir string
+	Shared      bool
+	Force       bool
+	DraftDir    string
+	beforeWrite func() error
 }
 
 func Absorb(codex, file string, options AbsorbOptions) error {
@@ -1536,7 +1537,70 @@ func Absorb(codex, file string, options AbsorbOptions) error {
 	if err != nil {
 		return err
 	}
-	return absorbWithCanonicalCodex(codex, file, options)
+	target, err := filepath.Abs(file)
+	if err != nil {
+		return fmt.Errorf("resolve output path: %w", err)
+	}
+	catalog, err := listManifestCatalog(codex)
+	if err != nil {
+		return err
+	}
+	state, err := resolveWorktreeCopy(codex, target, catalog)
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		return absorbWithCanonicalCodex(codex, file, options, nil, nil)
+	}
+	if options.Force {
+		return subRefuse("%s: --force is not supported for a worktree copy", target)
+	}
+	return absorbWorktreeCopy(codex, file, options, state)
+}
+
+// absorbWorktreeCopy moves the edits of a worktree copy into the fragments and leaves the copy equal to the build.
+func absorbWorktreeCopy(codex, file string, options AbsorbOptions, state *worktreeOutput) error {
+	merged, err := state.pending()
+	if err != nil {
+		return err
+	}
+	items, err := state.writes(merged)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(merged, state.built) {
+		if err := state.recheck(); err != nil {
+			return err
+		}
+		if err := subCommit(codex, items, "", nil); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "updated worktree copy %s from the codex; the fragments did not change; the main output is %s\n", state.copyPath, state.main)
+		return nil
+	}
+	var before map[string][]byte
+	options.beforeWrite = func() error {
+		if err := state.recheck(); err != nil {
+			return err
+		}
+		before, err = snapshotWorktreeAbsorb(codex, state)
+		return err
+	}
+	err = absorbWithCanonicalCodex(codex, file, options, state, merged)
+	if err == nil {
+		items = append(items, subWriteItem{path: state.main, data: merged, old: state.mainText, existed: true})
+		err = subCommit(codex, items, state.main, merged)
+	}
+	if err != nil {
+		if before != nil {
+			if restoreErr := restoreWorktreeAbsorb(codex, state, before); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("undo the absorb: %w", restoreErr))
+			}
+		}
+		return err
+	}
+	state.reportWritten()
+	return nil
 }
 
 func AbsorbWithPaths(codex, file string, options AbsorbOptions) ([]string, error) {
@@ -1556,7 +1620,8 @@ func AbsorbWithPaths(codex, file string, options AbsorbOptions) ([]string, error
 	return changedCodexFiles(before, after), err
 }
 
-func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions) error {
+// absorbWithCanonicalCodex absorbs file; with state, file is a worktree copy and merged is the text to absorb for it.
+func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions, state *worktreeOutput, merged []byte) error {
 	catalog, err := listManifestCatalog(codex)
 	if err != nil {
 		return err
@@ -1569,10 +1634,14 @@ func absorbWithCanonicalCodex(codex, file string, options AbsorbOptions) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
+	output := target
+	if state != nil {
+		actual, output = bytes.Clone(merged), state.main
+	}
 	if err := rejectForeignOutput(codex, target, actual); err != nil {
 		return err
 	}
-	selected, m, err := catalog.findOutputManifest(target)
+	selected, m, err := catalog.findOutputManifest(output)
 	if err != nil {
 		return err
 	}
@@ -2220,6 +2289,11 @@ func (plan absorbPlan) apply(codex, selected string, m manifest, actual, fileByt
 	}
 	if err := plan.checkWritable(codex, selected, len(lost) > 0); err != nil {
 		return err
+	}
+	if options.beforeWrite != nil {
+		if err := options.beforeWrite(); err != nil {
+			return err
+		}
 	}
 	for _, old := range lost {
 		if err := saveLostCodeLinks(codex, old); err != nil {
@@ -4135,7 +4209,7 @@ func checkDiskUnder(codex, under, tree string) ([]string, error) {
 	return checkSelectedOutputs(codex, tree, codexInMain, selected, warnings, problems, catalog)
 }
 
-// codexInMainTree reports a codex under the checked main tree and outside the --tree copy: lex absorb then changes the main tree's fragments.
+// codexInMainTree reports a codex in the checked repository. lex absorb then changes those shared fragments.
 func codexInMainTree(codex, under, tree string) (bool, error) {
 	if tree == "" {
 		return false, nil
@@ -4146,11 +4220,11 @@ func codexInMainTree(codex, under, tree string) (bool, error) {
 	}
 	path := resolvePath(abs)
 	inMain, err := pathUnder(path, under)
-	if err != nil || !inMain {
+	if err != nil {
 		return false, err
 	}
 	inTree, err := pathUnder(path, tree)
-	return !inTree, err
+	return inMain || inTree, err
 }
 
 func selectManifestsUnder(catalog *manifestCatalog, underText, under, tree string) ([]*selectedManifestUnder, []string, []string, error) {
@@ -4270,7 +4344,7 @@ func checkSelectedOutputs(codex, tree string, codexInMain bool, selected []*sele
 			if tree != "" {
 				problem = labelTreeOutputProblem(problem, entry.m.out, out)
 				if fileEdited {
-					problem = treeOutputAdvice(problem, entry.m.out, out, codexInMain)
+					problem = treeOutputAdvice(problem, codex, entry.m.out, out, codexInMain)
 				}
 			}
 			problems = append(problems, problem)
@@ -5199,15 +5273,29 @@ func (s *stagedPaths) stagedOutputAdvice(problem, codex, out string) string {
 		return problem
 	}
 	abs, err := filepath.Abs(codex)
-	return treeOutputAdvice(problem, out, tree, err == nil && s.inMainCheckout(resolvePath(abs)))
+	inRepo := err == nil && s.inMainCheckout(resolvePath(abs))
+	if err == nil {
+		inTree, pathErr := pathUnder(resolvePath(abs), s.root)
+		if pathErr != nil {
+			return problem + "; cannot determine whether the codex is inside this worktree: " + pathErr.Error()
+		}
+		inRepo = inRepo || inTree
+	}
+	return treeOutputAdvice(problem, codex, out, tree, inRepo)
 }
 
 // treeOutputAdvice adds to advice that keeps an edit of tree, the copy of the manifest output out in another tree,
 // that lex absorb reads and lex build rewrites out; codexInMain says the codex lies in the main checkout.
-func treeOutputAdvice(problem, out, tree string, codexInMain bool) string {
+func treeOutputAdvice(problem, codex, out, tree string, codexInRepo bool) string {
 	mainOut, treeOut := strconv.Quote(out), strconv.Quote(tree)
+	if !codexInRepo {
+		oldCommand := "lex absorb --codex " + strconv.Quote(codex) + " " + strconv.Quote(out)
+		newCommand := "lex absorb --codex " + strconv.Quote(codex) + " " + strconv.Quote(tree)
+		problem = strings.ReplaceAll(problem, oldCommand, newCommand)
+		return problem + "; keep the edit with `" + newCommand + "`; `lex build` rewrites " + mainOut + ", not " + treeOut
+	}
 	problem += "; lex builds " + mainOut + " and the edit is in " + treeOut + ": carry the edit into " + mainOut + " before running `lex absorb`"
-	if codexInMain {
+	if codexInRepo {
 		problem += ", which changes the fragments in the main checkout"
 	}
 	return problem + "; `lex build` rewrites " + mainOut + ", not " + treeOut
