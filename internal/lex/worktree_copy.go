@@ -164,14 +164,16 @@ func (c *worktreeCopy) absorb(options AbsorbOptions) error {
 		return err
 	}
 	switch built := string(c.built); {
-	case head == built || start == built:
+	case start == built:
 		return c.carry(options)
-	case start == string(c.text):
+	case start == string(c.text): // an old text, even when the branch has committed the build since: it says nothing about newer lines
 		if err := writeCodexFile(c.codex, c.path, c.built, c.path); err != nil {
 			return fmt.Errorf("update the copy: %w", err)
 		}
-		fmt.Fprintf(os.Stderr, "%s had no edit and is updated to the codex build; commit it before the next edit\n", c.path)
+		fmt.Fprintf(os.Stderr, "%s had the text of the branch point, so it is taken as a copy without an edit and updated to the codex build; commit it before the next edit; to undo an earlier edit use lex sub\n", c.path)
 		return nil
+	case head == built:
+		return c.carry(options)
 	}
 	line, headLine, builtLine := firstDiff([]byte(head), c.built)
 	return subRefuse("%s: neither the last commit of this branch nor its branch point has the text the codex builds now, so an edit of the copy cannot be told from newer text of the codex; the last commit differs at line %d (commit %q, built %q); nothing is written. "+

@@ -119,6 +119,19 @@ func TestAbsorbDoesNotTakeARolledBackLineForADeletion(t *testing.T) {
 	f.wantRefusal(f.absorbCopy, f.out)
 }
 
+// The branch committed the current build, then its file went back to the branch point.
+func TestAbsorbUpdatesACopyPutBackToTheBranchPoint(t *testing.T) {
+	f := newBranchFixture(t, false)
+	start := f.git(f.tree, "rev-parse", "HEAD")
+	f.moveCodex()
+	f.must(f.absorbCopy())
+	f.git(f.tree, "commit", "-qam", "refresh")
+	f.git(f.tree, "checkout", "-q", strings.TrimSpace(start), "--", "GUIDE.md")
+	f.wantRefusal(func() error { return f.subCopy("Two pears", "Two ripe pears") }, "lex absorb --codex")
+	f.must(f.absorbCopy())
+	f.wantBoth("One green apple")
+}
+
 func TestWorktreeCopyIsRefusedWhenItsStartIsUnknown(t *testing.T) {
 	t.Run("the codex moved", func(t *testing.T) {
 		f := newBranchFixture(t, false)
