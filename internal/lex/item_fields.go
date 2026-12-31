@@ -17,7 +17,7 @@ func withFields(raw []byte, fields []ItemField) ([]byte, error) {
 	lines = slices.DeleteFunc(lines, func(line []byte) bool { return len(line) == 0 })
 	for _, field := range fields {
 		value := strings.TrimSpace(field.Value)
-		if strings.ContainsAny(value, "\r\n") {
+		if strings.ContainsAny(field.Value, "\r\n") {
 			return nil, subRefuse("the value of %s must be one line", field.Name)
 		}
 		if field.Name == "вид" && value != "" && !slices.Contains(fragmentKinds, value) {

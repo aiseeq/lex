@@ -108,20 +108,26 @@ func readWritableFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-// edit lets act edit the main output when the copy equals it, and gives the copy the result.
-func (c *worktreeCopy) edit(act func(main string) error) error {
+// edit lets act edit the main output when the copy equals it, and the copy with it.
+func (c *worktreeCopy) edit(act func(*openOutput) error) error {
 	if !bytes.Equal(c.text, c.built) {
 		line, copyLine, builtLine := firstDiff(c.text, c.built)
 		return subRefuseAdvising(AdviceNone, "%s: the copy differs from the codex build at line %d (copy %q, built %q): run `%s` first, it carries the edit of the copy or updates a copy without one", c.path, line, trunc(copyLine), trunc(builtLine), c.absorbCommand())
 	}
-	err := act(c.main)
+	o, err := openManifestOutput(c.codex, c.main)
+	if err != nil {
+		return err
+	}
+	o.copies = []subWriteItem{{path: c.path, old: c.text, existed: true, allowed: true}}
+	err = act(o)
 	if refusal, ok := errors.AsType[*SubRefusal](err); ok && refusal.Advice == AdviceEditFile {
 		return subRefuseAdvising(AdviceNone, "%s", refusal.Reason) // absorb may refuse an edit of the copy itself
 	}
 	if err != nil {
 		return err
 	}
-	return c.takeMain()
+	c.sayWhatIsLeft()
+	return nil
 }
 
 func (c *worktreeCopy) absorbCommand() string {
@@ -215,6 +221,10 @@ func (c *worktreeCopy) carry(options AbsorbOptions) error {
 	return fmt.Errorf("%w; nothing is written, the edit stays in %s", refusal, c.path)
 }
 
+func (c *worktreeCopy) sayWhatIsLeft() {
+	fmt.Fprintf(os.Stderr, "the edit is in the codex, where everyone sees it before this branch is merged, in %s and in %s; commit the copy here, and %s in the main checkout before the merge\n", c.main, c.path, c.main)
+}
+
 // takeMain gives the copy the text of the main output and says what is left to do.
 func (c *worktreeCopy) takeMain() error {
 	built, err := os.ReadFile(c.main)
@@ -226,6 +236,6 @@ func (c *worktreeCopy) takeMain() error {
 			return fmt.Errorf("the codex and %s have the edit, the copy does not: %w", c.main, err)
 		}
 	}
-	fmt.Fprintf(os.Stderr, "the edit is in the codex, where everyone sees it before this branch is merged, in %s and in %s; commit the copy here, and %s in the main checkout before the merge\n", c.main, c.path, c.main)
+	c.sayWhatIsLeft()
 	return nil
 }

@@ -60,6 +60,17 @@ func (e *itemEdit) setGap(at, gap int) error {
 	return e.setTail(at, max(1, gap-head))
 }
 
+// lineBreak returns the line break of an item, or of the file for an item without one.
+func (e *itemEdit) lineBreak(body []byte) []byte {
+	if !bytes.Contains(body, []byte("\n")) {
+		body = e.layout.out
+	}
+	if bytes.Contains(body, []byte("\r\n")) {
+		return []byte("\r\n")
+	}
+	return []byte("\n")
+}
+
 func (e *itemEdit) setTail(at, breaks int) error {
 	id := e.parts[at]
 	raw, body, err := e.fragment(id)
@@ -69,12 +80,8 @@ func (e *itemEdit) setTail(at, breaks int) error {
 	if _, tail := blankEnds(body); tail == breaks {
 		return nil
 	}
-	lineBreak := []byte("\n")
-	if bytes.Contains(body, []byte("\r\n")) {
-		lineBreak = []byte("\r\n")
-	}
 	header := raw[:len(raw)-len(body)]
-	e.raws[fragmentPath(e.codex, id)] = slices.Concat(header, body[:textEnd(body)], bytes.Repeat(lineBreak, breaks))
+	e.raws[fragmentPath(e.codex, id)] = slices.Concat(header, body[:textEnd(body)], bytes.Repeat(e.lineBreak(body), breaks))
 	return nil
 }
 

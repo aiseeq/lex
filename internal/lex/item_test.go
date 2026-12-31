@@ -113,6 +113,7 @@ func TestItemRefusesAndWritesNothing(t *testing.T) {
 		"shared item above":     {ItemChange{Action: ItemAdd, Text: "New.", Anchor: "plum"}, "other.md"},
 		"next to itself":        {ItemChange{Action: ItemMove, Item: "fig", Anchor: "g/fig-1"}, "next to itself"},
 		"field of two lines":    {ItemChange{Action: ItemSet, Item: "fig", Fields: field("цель", "a\nb")}, "one line"},
+		"field of a line break": {ItemChange{Action: ItemSet, Item: "fig", Fields: field("цель", "\n")}, "one line"},
 		"unknown kind":          {ItemChange{Action: ItemSet, Item: "fig", Fields: field("вид", "other")}, "вид is one of"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -222,6 +223,57 @@ func TestItemOnAWorktreeCopy(t *testing.T) {
 	f.wantBoth("- One apple.\n- Added in the branch.\n- Two pears.\n")
 	mustWrite(t, f.treeOut, []byte(readText(t, f.treeOut)+"\nBy hand.\n"))
 	f.wantRefusal(func() error { return add("- Again.") }, "lex absorb")
+}
+
+func TestItemPutsEverythingBackWhenTheWorktreeCopyFails(t *testing.T) {
+	f := newBranchFixture(t, false)
+	disk := subDisk
+	t.Cleanup(func() { subDisk = disk })
+	subDisk.write = func(path string, data []byte, mode os.FileMode) error {
+		if path == f.treeOut {
+			return errors.New("disk is full")
+		}
+		return disk.write(path, data, mode)
+	}
+	f.wantRefusal(func() error {
+		_, err := Item(f.codex, f.treeOut, ItemChange{Action: ItemDelete, Item: "One apple."})
+		return err
+	}, "disk is full")
+}
+
+func TestItemRestoresTheModeOfADeletedFragment(t *testing.T) {
+	codex, main, _ := itemFixture(t)
+	path := fragmentPath(codex, "g/fig-1")
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	disk := subDisk
+	t.Cleanup(func() { subDisk = disk })
+	subDisk.remove = func(path string) error { return errors.Join(disk.remove(path), errors.New("broken")) }
+	if _, err := Item(codex, main, ItemChange{Action: ItemDelete, Item: "g/fig-1"}); err == nil {
+		t.Fatal("no error")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Errorf("the fragment came back as %v, %v", info, err)
+	}
+}
+
+func TestItemAddKeepsLineBreaksAndSpaces(t *testing.T) {
+	for name, c := range map[string]struct{ last, text, want string }{
+		"spaces":              {"- Water the fig.\n", "\n- New.  \n\n", "# Garden\n- Water the fig.\n- New.  \n"},
+		"CRLF":                {"- Water the fig.\r\n", "- New.\n  - Nested.", "# Garden\r\n- Water the fig.\r\n- New.\r\n  - Nested.\r\n"},
+		"CRLF, no line break": {"- Water the fig.", "- New.", "# Garden\r\n- Water the fig.\r\n- New."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			top, _, _ := strings.Cut(c.want, "- ")
+			codex, paths := subFixture(t, false, []subFrag{{"g/top-1", "g", top}, {"g/fig-1", "g", c.last}},
+				map[string][]string{"main.md": {"g/top-1", "g/fig-1"}})
+			if _, err := Item(codex, paths["main.md"], ItemChange{Action: ItemAdd, Text: c.text, Anchor: "g/fig-1"}); err != nil {
+				t.Fatal(err)
+			}
+			wantItems(t, codex, paths["main.md"], c.want)
+		})
+	}
 }
 
 func TestTextEndKeepsSpacesOfTheLastLine(t *testing.T) {

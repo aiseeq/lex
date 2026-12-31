@@ -47,16 +47,9 @@ func Item(codex, file string, change ItemChange) (ItemResult, error) {
 	if err != nil {
 		return ItemResult{}, err
 	}
-	worktree, err := findWorktreeCopy(codex, file)
-	if errors.Is(err, errNotWorktreeCopy) {
-		return itemOutput(codex, file, change)
-	}
-	if err != nil {
-		return ItemResult{}, err
-	}
 	var result ItemResult
-	err = worktree.edit(func(main string) (err error) {
-		result, err = itemOutput(codex, main, change)
+	err = editOutput(codex, file, func(o *openOutput) (err error) {
+		result, err = itemOutput(o, change)
 		return err
 	})
 	return result, err
@@ -69,13 +62,10 @@ type itemEdit struct {
 	extra []subWriteItem
 }
 
-func itemOutput(codex, file string, change ItemChange) (ItemResult, error) {
-	open, err := openManifestOutput(codex, file)
-	if err != nil {
-		return ItemResult{}, err
-	}
-	e := &itemEdit{openOutput: open, parts: slices.Clone(open.m.parts)}
+func itemOutput(o *openOutput, change ItemChange) (ItemResult, error) {
+	e := &itemEdit{openOutput: o, parts: slices.Clone(o.m.parts)}
 	var id string
+	var err error
 	switch change.Action {
 	case ItemAdd:
 		id, err = e.add(change)
@@ -99,7 +89,7 @@ func itemOutput(codex, file string, change ItemChange) (ItemResult, error) {
 	m.parts = e.parts
 	layout, err := e.build(m)
 	if err != nil {
-		return ItemResult{}, subRefuse("%s: the edited items do not build: %v", file, err)
+		return ItemResult{}, subRefuse("%s: the edited items do not build: %v", o.file, err)
 	}
 	edited.want = layout.out
 	if !slices.Equal(e.parts, e.m.parts) {
@@ -133,19 +123,20 @@ func (e *itemEdit) add(change ItemChange) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	text := []byte(change.Text)
+	text := []byte(strings.ReplaceAll(change.Text, "\r\n", "\n"))
 	head, _ := blankEnds(text)
 	for range head {
 		_, text, _ = bytes.Cut(text, []byte("\n"))
 	}
-	text = bytes.TrimRight(text, " \t\r\n")
+	text = text[:textEnd(text)]
 	switch {
-	case len(text) == 0:
+	case len(bytes.TrimSpace(text)) == 0:
 		return "", subRefuse("the text of the new item is empty")
 	case text[0] == ' ' || text[0] == '\t':
 		return "", subRefuse("the new item starts with a space, so it would be a part of the item above it")
 	}
-	lines := bytes.SplitAfter(append(text, '\n'), []byte("\n"))
+	text = bytes.ReplaceAll(append(text, '\n'), []byte("\n"), e.lineBreak(nil))
+	lines := bytes.SplitAfter(text, []byte("\n"))
 	if frontMatterLength(lines) > 0 {
 		return "", subRefuse("the new item is front matter; lex item does not add it")
 	}

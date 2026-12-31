@@ -2,6 +2,7 @@ package lex
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -83,19 +84,29 @@ func Sub(codex, file string, edits []edit.Edit) (SubResult, error) {
 	if err != nil {
 		return SubResult{}, err
 	}
-	worktree, err := findWorktreeCopy(codex, file)
-	if errors.Is(err, errNotWorktreeCopy) {
-		return subOutput(codex, file, edits)
-	}
-	if err != nil {
-		return SubResult{}, err
-	}
 	var result SubResult
-	err = worktree.edit(func(main string) (err error) {
-		result, err = subOutput(codex, main, edits)
+	err = editOutput(codex, file, func(o *openOutput) (err error) {
+		result, err = subOutput(o, edits)
 		return err
 	})
 	return result, err
+}
+
+// editOutput runs act on the built file, or on the main output when file is its copy in a linked worktree: act then
+// writes the copy together with the rest.
+func editOutput(codex, file string, act func(*openOutput) error) error {
+	worktree, err := findWorktreeCopy(codex, file)
+	if err == nil {
+		return worktree.edit(act)
+	}
+	if !errors.Is(err, errNotWorktreeCopy) {
+		return err
+	}
+	o, err := openManifestOutput(codex, file)
+	if err != nil {
+		return err
+	}
+	return act(o)
 }
 
 // openOutput is a manifest output that equals its build, with the fragments it is built from. raws holds the fragments
@@ -107,6 +118,7 @@ type openOutput struct {
 	purpose                       bool // the build prints the purposes
 	orig, raws                    map[string][]byte
 	layout                        subLayout
+	copies                        []subWriteItem // copies of the output, written with it
 }
 
 func openManifestOutput(codex, file string) (*openOutput, error) {
@@ -168,13 +180,8 @@ func (o *openOutput) read(path string) ([]byte, error) {
 	return data, nil
 }
 
-// subOutput edits file, a manifest output.
-func subOutput(codex, file string, edits []edit.Edit) (SubResult, error) {
-	o, err := openManifestOutput(codex, file)
-	if err != nil {
-		return SubResult{}, err
-	}
-	layout := o.layout
+func subOutput(o *openOutput, edits []edit.Edit) (SubResult, error) {
+	file, layout := o.file, o.layout
 	cur := layout.out
 	for _, change := range edits {
 		next, err := subApplyEdit(layout, cur, change, o.raws, file)
@@ -731,7 +738,8 @@ type subWriteItem struct {
 	allowed bool
 	old     []byte
 	existed bool
-	remove  bool // delete the file instead of writing data
+	remove  bool        // delete the file instead of writing data
+	mode    os.FileMode // of the file on disk, for a deleted one to come back with
 }
 
 // subChange is what a command writes besides the edited fragments.
@@ -793,7 +801,11 @@ func (o *openOutput) write(change subChange) (SubResult, error) {
 	}
 	sort.Strings(result.Changed)
 	sort.Strings(result.Shared)
-	if err := subCommit(codex, slices.Concat(items, outputs, change.extra), o.target, change.want); err != nil {
+	copies := slices.Clone(o.copies)
+	for i := range copies {
+		copies[i].data = change.want
+	}
+	if err := subCommit(codex, slices.Concat(items, outputs, copies, change.extra), o.target, change.want); err != nil {
 		return SubResult{}, err
 	}
 	return result, nil
@@ -927,15 +939,18 @@ func (item subWriteItem) restore() error {
 	case !item.existed:
 		return subDisk.remove(item.path)
 	}
-	return subDisk.write(item.path, item.old, fileMode)
+	return subDisk.write(item.path, item.old, cmp.Or(item.mode, fileMode))
 }
 
 // subCommit applies items in order; on a failure, or when target does not end up equal to want, it puts every touched
 // file back, the one that failed too.
 func subCommit(codex string, items []subWriteItem, target string, want []byte) error {
-	for _, item := range items {
+	for i, item := range items {
 		if err := checkCodexWrite(codex, item.path, item.allowedPaths()...); err != nil {
 			return err
+		}
+		if info, err := os.Stat(item.path); err == nil {
+			items[i].mode = info.Mode().Perm()
 		}
 	}
 	rollback := func(touched []subWriteItem, cause error) error {
