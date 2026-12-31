@@ -23,6 +23,7 @@ import (
 
 	"github.com/aiseeq/akit/v2/gitroot"
 	"github.com/aiseeq/akit/v2/mdfence"
+	"github.com/aiseeq/akit/v2/shellcmd"
 )
 
 type outputLink struct {
@@ -1217,7 +1218,7 @@ func ShellQuoteArg(arg string) string {
 	if plain {
 		return strconv.Quote(arg)
 	}
-	return "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
+	return shellcmd.Quote(arg)
 }
 
 func manifestBody(codex string, m manifest) ([]byte, error) {

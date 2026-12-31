@@ -21,18 +21,18 @@ type linkedWorktree struct {
 
 // linkedWorktreeAt finds the linked worktree that holds dir, or returns errNotLinkedWorktree.
 func linkedWorktreeAt(dir string) (tree linkedWorktree, err error) {
-	out, err := gitLine(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
+	out, err := gitOutput(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
 	if err != nil {
 		if gitFoundNoRepository(err) {
 			return linkedWorktree{}, errNotLinkedWorktree
 		}
 		return linkedWorktree{}, fmt.Errorf("find the worktree of %s: %w", dir, err)
 	}
-	lines := strings.Split(out, "\n")
-	if len(lines) != 3 {
-		return linkedWorktree{}, fmt.Errorf("find the worktree of %s: unexpected git answer %q", dir, out)
+	paths, err := gitroot.ParseRevParsePaths(out, 3)
+	if err != nil {
+		return linkedWorktree{}, fmt.Errorf("find the worktree of %s: unexpected git answer %q: %w", dir, out, err)
 	}
-	tree.root, tree.gitDir, tree.commonDir = filepath.Clean(lines[0]), lines[1], filepath.Clean(lines[2])
+	tree.root, tree.gitDir, tree.commonDir = filepath.Clean(paths[0]), paths[1], filepath.Clean(paths[2])
 	tree.mainRoot, err = gitroot.MainWorktreePath(tree.root, tree.gitDir, tree.commonDir, func(args ...string) (string, error) {
 		return gitLine(tree.root, args...)
 	})
